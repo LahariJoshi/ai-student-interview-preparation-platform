@@ -30,6 +30,7 @@ export interface AnswerOut {
     filler_count?: number;
     duration_seconds?: number;
   } | null;
+  evaluation_source?: "ollama" | "offline_fallback" | string | null;
   submitted_at: string;
 }
 
@@ -90,7 +91,7 @@ export interface InterviewResultsResponse {
   experience_level: string;
   status: string;
   overall_score: number;
-  technical_score: number;
+  technical_score: number | null;
   communication_score: number;
   strengths: string[];
   weaknesses: string[];
@@ -98,6 +99,7 @@ export interface InterviewResultsResponse {
   started_at: string;
   ended_at?: string | null;
   total_questions: number;
+  evaluation_source?: "ollama" | "offline_fallback" | "hybrid" | string | null;
   questions: QuestionOut[];
   answers: AnswerOut[];
 }

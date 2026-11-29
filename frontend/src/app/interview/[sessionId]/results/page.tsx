@@ -95,9 +95,29 @@ export default function InterviewResultsPage() {
       {/* Top Header */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#123E63]/10 text-[#123E63] text-xs font-semibold mb-2">
-            <Award className="w-3.5 h-3.5 text-[#F5A623]" />
-            Interview Performance Report
+          <div className="flex items-center gap-2 mb-2 flex-wrap">
+            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#123E63]/10 text-[#123E63] text-xs font-semibold">
+              <Award className="w-3.5 h-3.5 text-[#F5A623]" />
+              Interview Performance Report
+            </div>
+            {results.evaluation_source === "ollama" && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 text-xs font-semibold">
+                <Sparkles className="w-3.5 h-3.5 text-emerald-600" />
+                AI-Evaluated (Ollama)
+              </span>
+            )}
+            {results.evaluation_source === "offline_fallback" && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold">
+                <Award className="w-3.5 h-3.5 text-slate-500" />
+                Offline Heuristic Evaluator
+              </span>
+            )}
+            {results.evaluation_source === "hybrid" && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 text-[#123E63] border border-blue-200 text-xs font-semibold">
+                <Sparkles className="w-3.5 h-3.5 text-[#F5A623]" />
+                Multi-Source Evaluation
+              </span>
+            )}
           </div>
           <h1 className="text-2xl font-bold text-[#202B38] tracking-tight">
             Session Evaluation & Feedback
@@ -144,9 +164,19 @@ export default function InterviewResultsPage() {
             Technical Proficiency
           </span>
           <div className="text-3xl font-extrabold text-[#123E63]">
-            {Math.round(results.technical_score)}<span className="text-lg font-normal text-[#8993A0]">/100</span>
+            {results.technical_score !== null && results.technical_score !== undefined ? (
+              <>
+                {Math.round(results.technical_score)}<span className="text-lg font-normal text-[#8993A0]">/100</span>
+              </>
+            ) : (
+              <span className="text-base font-semibold text-[#8993A0]">N/A (Behavioral Track)</span>
+            )}
           </div>
-          <p className="text-xs text-[#8993A0]">Concept coverage & architecture depth</p>
+          <p className="text-xs text-[#8993A0]">
+            {results.technical_score !== null && results.technical_score !== undefined
+              ? "Concept coverage & architecture depth"
+              : "Evaluated on interpersonal & behavioral competencies"}
+          </p>
         </div>
 
         {/* Communication & Delivery - White Card */}
@@ -251,11 +281,23 @@ export default function InterviewResultsPage() {
                   </span>
                 </div>
 
-                {matchingAnswer && matchingAnswer.score !== null && matchingAnswer.score !== undefined && (
-                  <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${getScoreBadgeColor(matchingAnswer.score)}`}>
-                    Score: {Math.round(matchingAnswer.score)}/100
-                  </span>
-                )}
+                <div className="flex items-center gap-2">
+                  {matchingAnswer?.evaluation_source === "ollama" && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                      Ollama
+                    </span>
+                  )}
+                  {matchingAnswer?.evaluation_source === "offline_fallback" && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
+                      Offline Fallback
+                    </span>
+                  )}
+                  {matchingAnswer && matchingAnswer.score !== null && matchingAnswer.score !== undefined && (
+                    <span className={`px-2.5 py-0.5 rounded-full text-xs font-semibold border ${getScoreBadgeColor(matchingAnswer.score)}`}>
+                      Score: {Math.round(matchingAnswer.score)}/100
+                    </span>
+                  )}
+                </div>
               </div>
 
               {/* Question text */}

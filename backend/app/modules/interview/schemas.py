@@ -52,6 +52,10 @@ class AnswerOut(BaseModel):
     improvement_tips: Optional[List[str]] = []
     concepts_to_revise: Optional[List[str]] = []
     delivery_metrics: Optional[Dict[str, Any]] = None
+    evaluation_source: Optional[str] = Field(
+        default=None,
+        description="Source evaluator that produced this result: 'ollama' or 'offline_fallback'",
+    )
     submitted_at: datetime
 
 
@@ -116,7 +120,7 @@ class InterviewResultsResponse(BaseModel):
     experience_level: str
     status: str
     overall_score: float
-    technical_score: float
+    technical_score: Optional[float] = None
     communication_score: float
     strengths: List[str]
     weaknesses: List[str]
@@ -124,6 +128,10 @@ class InterviewResultsResponse(BaseModel):
     started_at: datetime
     ended_at: Optional[datetime]
     total_questions: int
+    evaluation_source: Optional[str] = Field(
+        default=None,
+        description="Session-level evaluation source ('ollama', 'offline_fallback', or 'hybrid')",
+    )
     questions: List[QuestionOut]
     answers: List[AnswerOut]
 

@@ -341,3 +341,10 @@ class InterviewAnswer(Base):
     # Relationships
     session: Mapped["InterviewSession"] = relationship("InterviewSession", back_populates="answers")
     question: Mapped["InterviewQuestion"] = relationship("InterviewQuestion", back_populates="answer")
+
+    @property
+    def evaluation_source(self) -> Optional[str]:
+        """Source that evaluated the answer ('ollama' or 'offline_fallback')."""
+        if self.delivery_metrics and isinstance(self.delivery_metrics, dict):
+            return self.delivery_metrics.get("evaluation_source")
+        return None
