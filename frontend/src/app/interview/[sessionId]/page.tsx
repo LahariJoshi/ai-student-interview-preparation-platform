@@ -12,6 +12,7 @@ import {
   HelpCircle,
   LogOut,
   ChevronRight,
+  RotateCcw,
 } from "lucide-react";
 import InterviewTimer from "@/components/interview/InterviewTimer";
 import VoiceRecorder from "@/components/interview/VoiceRecorder";
@@ -32,9 +33,26 @@ export default function ActiveInterviewRoom() {
 
   const [isFetchingSession, setIsFetchingSession] = useState(true);
   const [isSubmittingAnswer, setIsSubmittingAnswer] = useState(false);
+  const [evalStage, setEvalStage] = useState<number>(0);
   const [isEndingSession, setIsEndingSession] = useState(false);
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Progressive answer evaluation stage timers for transparent user feedback
+  useEffect(() => {
+    if (!isSubmittingAnswer) {
+      setEvalStage(0);
+      return;
+    }
+    const t1 = setTimeout(() => setEvalStage(1), 3000);
+    const t2 = setTimeout(() => setEvalStage(2), 8000);
+    const t3 = setTimeout(() => setEvalStage(3), 16000);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+    };
+  }, [isSubmittingAnswer]);
 
   useEffect(() => {
     if (!authLoading && !user) {
@@ -77,9 +95,10 @@ export default function ActiveInterviewRoom() {
 
   const handleSubmitAnswer = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!answerText.trim() || !currentQuestion) return;
+    if (!answerText.trim() || !currentQuestion || isSubmittingAnswer) return;
 
     setIsSubmittingAnswer(true);
+    setEvalStage(0);
     setErrorMsg(null);
 
     try {
@@ -94,6 +113,7 @@ export default function ActiveInterviewRoom() {
         }),
       });
 
+      // Clear answer text ONLY upon verified successful submission
       setAnswerText("");
       setIsVoiceResponse(false);
       setDeliveryMetrics(null);
@@ -105,7 +125,18 @@ export default function ActiveInterviewRoom() {
         await fetchSessionAndQuestion();
       }
     } catch (err: any) {
-      setErrorMsg(err.message || "Failed to submit answer.");
+      const errMsg = err.message || "Failed to submit answer.";
+      // If 409 Conflict, an answer was already recorded for this question
+      if (errMsg.toLowerCase().includes("already been submitted") || err.status === 409) {
+        setErrorMsg("An answer for this question was already recorded. Advancing to the next question...");
+        setAnswerText("");
+        setTimeout(() => {
+          fetchSessionAndQuestion();
+        }, 1200);
+      } else {
+        setErrorMsg(errMsg);
+        // Candidate typed answer remains preserved in answerText
+      }
     } finally {
       setIsSubmittingAnswer(false);
     }
@@ -254,9 +285,64 @@ export default function ActiveInterviewRoom() {
       <div className="bg-white rounded-2xl p-6 sm:p-7 shadow-card border border-[#E5E9EF] space-y-5">
         <VoiceRecorder
           sessionId={sessionId}
+          questionId={currentQuestion?.id}
           onTranscriptReady={handleVoiceTranscriptReady}
           disabled={isSubmittingAnswer || isEndingSession}
         />
+
+        {/* Answer Evaluation Loading State Indicator */}
+        {isSubmittingAnswer && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-[#123E63]/5 border border-[#123E63]/20 rounded-xl p-4 flex items-start sm:items-center gap-3 animate-pulse"
+          >
+            <Loader2 className="w-5 h-5 text-[#F5A623] animate-spin shrink-0 mt-0.5 sm:mt-0" />
+            <div className="space-y-0.5">
+              <p className="text-xs font-bold text-[#123E63]">
+                {evalStage === 0 && "Evaluating your answer..."}
+                {evalStage === 1 && "Checking technical accuracy and relevance..."}
+                {evalStage === 2 && "Preparing your feedback..."}
+                {evalStage >= 3 && "Finalizing multi-criteria scoring with local AI..."}
+              </p>
+              <p className="text-[11px] text-[#8993A0]">
+                Deep evaluation in progress. Local inference ensures comprehensive analysis without cloud latency.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Answer Submission Error with Retry */}
+        {errorMsg && (
+          <div
+            role="alert"
+            className="bg-red-50 border border-red-200 text-red-700 p-4 rounded-xl flex items-start justify-between gap-3 text-xs"
+          >
+            <div className="flex items-start gap-2.5">
+              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-red-500" />
+              <div>
+                <p className="font-bold">Answer Evaluation Failed</p>
+                <p className="text-red-600 mt-0.5 font-normal">{errorMsg}</p>
+                {answerText.trim() && (
+                  <p className="text-[#8993A0] text-[11px] mt-1">
+                    Your response has been preserved below. Click Retry to submit again without retyping.
+                  </p>
+                )}
+              </div>
+            </div>
+            {answerText.trim() && (
+              <button
+                type="button"
+                onClick={() => handleSubmitAnswer()}
+                disabled={isSubmittingAnswer}
+                className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg shrink-0 text-xs shadow-sm flex items-center gap-1.5 transition disabled:opacity-50"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>Retry</span>
+              </button>
+            )}
+          </div>
+        )}
 
         <form onSubmit={handleSubmitAnswer} className="space-y-4">
           <div className="space-y-1.5">
@@ -274,7 +360,7 @@ export default function ActiveInterviewRoom() {
               onChange={(e) => setAnswerText(e.target.value)}
               placeholder="Structure your response with clear engineering reasoning, architecture details, and measurable impact..."
               disabled={isSubmittingAnswer}
-              className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl p-4 text-[#202B38] placeholder-[#8993A0] focus:outline-none focus:border-[#123E63] text-xs font-medium leading-relaxed"
+              className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl p-4 text-[#202B38] placeholder-[#8993A0] focus:outline-none focus:border-[#123E63] text-xs font-medium leading-relaxed disabled:opacity-60"
             />
           </div>
 
@@ -286,12 +372,17 @@ export default function ActiveInterviewRoom() {
             <button
               type="submit"
               disabled={!answerText.trim() || isSubmittingAnswer}
-              className="flex items-center gap-2 bg-[#F5A623] hover:bg-[#E09212] text-white font-bold px-6 py-2.5 rounded-xl transition shadow-md disabled:opacity-50 text-xs"
+              className="flex items-center gap-2 bg-[#F5A623] hover:bg-[#E09212] text-white font-bold px-6 py-2.5 rounded-xl transition shadow-md disabled:opacity-50 text-xs focus:outline-none focus:ring-2 focus:ring-[#F5A623]/30"
             >
               {isSubmittingAnswer ? (
                 <>
                   <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                  <span>Evaluating Answer...</span>
+                  <span>
+                    {evalStage === 0 && "Evaluating Answer..."}
+                    {evalStage === 1 && "Checking Accuracy..."}
+                    {evalStage === 2 && "Preparing Feedback..."}
+                    {evalStage >= 3 && "Finalizing Scores..."}
+                  </span>
                 </>
               ) : currentIdx === totalCount ? (
                 <>

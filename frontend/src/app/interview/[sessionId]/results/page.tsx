@@ -21,6 +21,8 @@ import {
   HelpCircle,
   Briefcase,
   Target,
+  Cpu,
+  Info,
 } from "lucide-react";
 import { InterviewResultsResponse } from "@/types/interview";
 
@@ -107,15 +109,21 @@ export default function InterviewResultsPage() {
               </span>
             )}
             {results.evaluation_source === "offline_fallback" && (
-              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold">
-                <Award className="w-3.5 h-3.5 text-slate-500" />
-                Offline Heuristic Evaluator
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-xs font-semibold">
+                <Cpu className="w-3.5 h-3.5 text-amber-600" />
+                Offline Standard Evaluator
               </span>
             )}
             {results.evaluation_source === "hybrid" && (
               <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 text-[#123E63] border border-blue-200 text-xs font-semibold">
                 <Sparkles className="w-3.5 h-3.5 text-[#F5A623]" />
-                Multi-Source Evaluation
+                Hybrid AI & Heuristic Evaluation
+              </span>
+            )}
+            {(!results.evaluation_source || results.evaluation_source === "standard") && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold">
+                <Award className="w-3.5 h-3.5 text-slate-500" />
+                Standard Rubric Evaluation
               </span>
             )}
           </div>
@@ -144,6 +152,38 @@ export default function InterviewResultsPage() {
           </Link>
         </div>
       </div>
+
+      {/* Explanatory Fallback & Multi-Source Notice */}
+      {results.evaluation_source === "offline_fallback" && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-amber-50/90 border border-amber-200 rounded-2xl p-4 flex items-start gap-3 text-xs text-amber-800"
+        >
+          <Info className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="font-bold text-amber-900">Offline Evaluation Active</p>
+            <p className="text-amber-700 leading-relaxed text-[11px]">
+              Your responses were evaluated using our offline semantic matching and multi-criteria rubric. All your answers, scores, and feedback were fully preserved and scored according to industry standards.
+            </p>
+          </div>
+        </div>
+      )}
+      {results.evaluation_source === "hybrid" && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-blue-50/90 border border-blue-200 rounded-2xl p-4 flex items-start gap-3 text-xs text-[#123E63]"
+        >
+          <Info className="w-4 h-4 text-[#123E63] shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="font-bold text-[#123E63]">Multi-Source Evaluation</p>
+            <p className="text-[#123E63]/80 leading-relaxed text-[11px]">
+              This session utilized a combination of Ollama local AI inference and our offline semantic evaluator to ensure seamless, uninterrupted question evaluation.
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* Primary Score Summary Cards */}
       <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
@@ -284,12 +324,17 @@ export default function InterviewResultsPage() {
                 <div className="flex items-center gap-2">
                   {matchingAnswer?.evaluation_source === "ollama" && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                      Ollama
+                      Ollama AI
                     </span>
                   )}
                   {matchingAnswer?.evaluation_source === "offline_fallback" && (
+                    <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-amber-50 text-amber-800 border border-amber-200">
+                      Offline Evaluator
+                    </span>
+                  )}
+                  {matchingAnswer && (!matchingAnswer.evaluation_source || matchingAnswer.evaluation_source === "standard") && (
                     <span className="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 text-slate-600 border border-slate-200">
-                      Offline Fallback
+                      Standard Rubric
                     </span>
                   )}
                   {matchingAnswer && matchingAnswer.score !== null && matchingAnswer.score !== undefined && (

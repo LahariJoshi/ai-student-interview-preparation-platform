@@ -26,14 +26,79 @@ TECHNICAL_CONCEPT_SYNONYMS = {
         "index-based", "direct lookup", "direct access", "constant lookup",
     ],
     "pointer": [
-        "pointer", "pointers", "node", "nodes", "references", "linking",
-        "linked", "chain", "address references", "singly linked", "doubly linked",
+        "pointer", "pointers", "node", "nodes", "references", "linking nodes",
+        "chain of nodes", "chain", "address references", "singly linked", "doubly linked",
     ],
     "traversal": [
         "traversal", "traverse", "linear search", "sequential access",
         "walk through", "o(n)", "iterate through", "walking through", "linear scan",
     ],
 }
+
+
+# Common grammatical stop words and subject entity nouns to ignore during concept matching
+CONCEPT_STOP_WORDS = {
+    "for", "with", "and", "the", "that", "this", "from", "into", "each", "are",
+    "can", "not", "between", "versus", "using", "uses", "used", "than", "more",
+    "less", "such", "also", "have", "has", "how", "what", "when", "where", "why",
+    "array", "arrays", "linked", "list", "lists", "linkedlist", "linkedlists",
+    "concept", "concepts", "difference", "differences", "explanation", "explain",
+    "both", "their", "them", "which", "will", "would", "about", "other",
+}
+
+# Patterns indicating personal hedging or admission of non-knowledge/uncertainty
+UNCERTAINTY_PATTERNS = [
+    r"\b(?:i\s+am|im|i'm)?\s*(?:not\s+(?:completely\s+|quite\s+|entirely\s+|really\s+)?sure|uncertain|not\s+clear)\b",
+    r"\b(?:i\s+)?(?:don't|dont|do\s+not)\s+(?:know|understand|recall|remember)\b",
+    r"\b(?:i\s+)?(?:haven't|havent|have\s+not)\s+(?:learned|studied|worked\s+with|covered|seen)\b",
+    r"\b(?:i\s+)?(?:cannot|cant|can't)\s+(?:say|tell|recall|remember|explain)\b",
+    r"\b(?:no\s+idea|no\s+clue)\b",
+]
+
+
+def _is_evasive_answer(text: str) -> bool:
+    """Check if the student answer is a clear admission of non-knowledge or skip request."""
+    if not text:
+        return False
+    clean = text.lower().replace("'", "").replace("’", "")
+    clean = re.sub(r"[^\w\s]", " ", clean).strip()
+    clean = re.sub(r"\s+", " ", clean)
+    words = clean.split()
+    if len(words) > 16:
+        # Longer answers containing technical explanations are not purely evasive
+        return False
+
+    evasive_exact = [
+        r"^(?:i\s+)?(?:do\s*not|dont|dunno)\s+know(?:\s+(?:the\s+answer|much|anything|about\s+this))?(?:\s+(?:to|for)\s+this(?:\s+question)?)?(?:\s+(?:honestly|at all|right now|at the moment|sorry|to be honest))?$",
+        r"^(?:i\s+)?(?:have\s+)?no\s+(?:idea|clue)(?:\s+(?:about\s+this|what\s+this\s+is))?(?:\s+(?:honestly|at all|right now|at the moment|sorry|to be honest))?$",
+        r"^(?:i\s+)?(?:cannot|cant|can\s*not)\s+(?:answer|explain|tell|recall)(?:\s+this(?:\s+question)?)?(?:\s+(?:honestly|at all|right now|at the moment|sorry|to be honest))?$",
+        r"^(?:i\s+am|im|i'm)?\s*not\s+(?:really\s+|quite\s+|completely\s+)?sure(?:\s+(?:about\s+this|what\s+this\s+is))?(?:\s+either)?(?:\s+(?:honestly|at all|right now|at the moment|sorry|to be honest))?$",
+        r"^(?:please\s+)?skip(?:\s+(?:this|the)?(?:\s+question)?)?(?:\s+(?:please|sorry))?$",
+        r"^(?:pass|no\s+clue|no\s+answer|na|n\s*a|idk|dunno)(?:\s+(?:honestly|sorry))?$",
+        r"^(?:i\s+)?(?:havent|have\s+not)\s+(?:learned|studied|seen|covered)\s+this(?:\s+yet)?(?:\s+(?:honestly|sorry))?$",
+        r"^(?:i\s+)?(?:dont|do\s+not)\s+(?:recall|remember)(?:\s+this)?(?:\s+(?:honestly|at all|right now|sorry))?$",
+    ]
+    return any(re.match(pat, clean) for pat in evasive_exact)
+
+
+def _split_clauses_and_detect_uncertainty(student_text: str) -> Tuple[List[str], List[str]]:
+    """Split text into assertive clauses and uncertain clauses."""
+    raw_sentences = [
+        s.strip()
+        for s in re.split(r'[.!?;]|\b(?:whereas|while|however|on the other hand)\b', student_text)
+        if s.strip()
+    ]
+    assertive_clauses: List[str] = []
+    uncertain_clauses: List[str] = []
+
+    for s in raw_sentences:
+        s_lower = s.lower()
+        if any(re.search(pat, s_lower) for pat in UNCERTAINTY_PATTERNS):
+            uncertain_clauses.append(s_lower)
+        else:
+            assertive_clauses.append(s_lower)
+
+    return assertive_clauses, uncertain_clauses
 
 
 def _calculate_semantic_score(student_answer: str, reference_answer: Optional[str]) -> float:
@@ -165,29 +230,35 @@ def _match_concept_coverage(
     expected_key_points: List[str],
     student_text: str,
 ) -> Tuple[List[str], List[str]]:
-    """Match key points against student answer using both literal stems and synonymous concepts."""
+    """Match key points against student answer using distinctive tokens, synonyms, and uncertainty filters."""
     matched = []
     missing = []
-    text_lower = student_text.lower()
+    assertive_clauses, _ = _split_clauses_and_detect_uncertainty(student_text)
+    assertive_text = " ".join(assertive_clauses)
 
     for point in expected_key_points:
         point_lower = point.lower()
-        # 1. Direct token hit
-        tokens = [t for t in re.findall(r"\b\w{3,}\b", point_lower)]
-        hit = any(t in text_lower for t in tokens)
+        # Extract distinctive tokens (ignoring subject nouns and generic stop words)
+        all_tokens = re.findall(r"\b\w{3,}\b", point_lower)
+        distinctive_tokens = [t for t in all_tokens if t not in CONCEPT_STOP_WORDS]
+        if not distinctive_tokens:
+            distinctive_tokens = all_tokens
 
-        # 2. Check technical synonym expansions
-        if not hit:
-            for concept_key, syn_list in TECHNICAL_CONCEPT_SYNONYMS.items():
-                if concept_key in point_lower:
-                    if any(syn in text_lower for syn in syn_list):
-                        hit = True
-                        break
+        # Check technical synonym expansions
+        synonym_targets = []
+        for concept_key, syn_list in TECHNICAL_CONCEPT_SYNONYMS.items():
+            if concept_key in point_lower:
+                synonym_targets.extend(syn_list)
+
+        # Concept is only credited if matched in an assertive (non-uncertain) clause
+        hit = any(t in assertive_text for t in distinctive_tokens) or any(syn in assertive_text for syn in synonym_targets)
 
         if hit:
             matched.append(point)
         else:
             missing.append(point)
+
+    return matched, missing
 
     return matched, missing
 
@@ -318,18 +389,44 @@ class OfflineDatasetLLMProvider(BaseLLMProvider):
                 "evaluation_source": "offline_fallback",
             }
 
-        # 2. Key concept matching with synonym tolerance
+        # 2. Fast-path for evasive / admission-of-non-knowledge answers
+        if _is_evasive_answer(cleaned):
+            return {
+                "score": 5.0,
+                "relevance_score": 5.0,
+                "technical_accuracy_score": None if is_behavioral else 0.0,
+                "completeness_score": 0.0,
+                "clarity_score": 10.0,
+                "detailed_feedback": (
+                    "The response indicates uncertainty or a request to skip the question. "
+                    "In an interview, articulating your thought process, discussing adjacent concepts, "
+                    "or asking clarifying questions demonstrates problem-solving readiness."
+                ),
+                "improvement_tips": [
+                    f"Review core fundamentals on: {', '.join(expected_key_points[:2]) if expected_key_points else 'this topic'}.",
+                    "In real interviews, instead of passing, explain how you would reason through or approach the problem.",
+                ],
+                "concepts_to_revise": expected_key_points[:2] if expected_key_points else [],
+                "evaluation_source": "offline_fallback",
+            }
+
+        # 3. Key concept matching with synonym tolerance and uncertainty filtering
         matched_points, missing_points = _match_concept_coverage(expected_key_points, cleaned)
         coverage_ratio = len(matched_points) / max(len(expected_key_points), 1)
 
-        # 3. Semantic similarity against reference answer
+        # 4. Semantic similarity against reference answer
         semantic_sim = _calculate_semantic_score(cleaned, reference_answer)
 
-        # 4. Contradiction & factual reversal detection
+        # 5. Lexical content overlap against reference answer (domain shift detection)
+        ref_words = set(re.findall(r"\b\w{3,}\b", (reference_answer or "").lower())) - CONCEPT_STOP_WORDS
+        ans_words = set(re.findall(r"\b\w{3,}\b", cleaned_lower)) - CONCEPT_STOP_WORDS
+        content_overlap_ratio = len(ans_words & ref_words) / max(len(ref_words), 1) if ref_words else 0.5
+
+        # 6. Contradiction & factual reversal detection
         contradictions = _detect_factual_contradictions(question, reference_answer, cleaned) if not is_behavioral else []
         has_contradictions = len(contradictions) > 0
 
-        # 5. Track-specific scoring
+        # 7. Track-specific scoring
         if is_behavioral:
             # Behavioral Track: evaluate STAR signals (Context, Action, Impact)
             has_context = any(w in cleaned_lower for w in ["when", "during", "project", "client", "team", "challenge", "situation"])
@@ -349,42 +446,65 @@ class OfflineDatasetLLMProvider(BaseLLMProvider):
                 1,
             )
         else:
-            # Technical Track: evaluate semantic accuracy, concept coverage, and apply contradiction penalty
+            # Technical Track: evaluate semantic accuracy, concept coverage, and off-topic/contradiction penalties
+            is_off_topic = (len(matched_points) == 0 and len(expected_key_points) >= 1 and content_overlap_ratio < 0.12)
             contra_penalty = min(55.0, len(contradictions) * 35.0) if has_contradictions else 0.0
 
-            # Base technical accuracy combining semantic alignment and concept coverage
-            base_tech = (semantic_sim * 45.0) + (coverage_ratio * 45.0) + (10.0 if word_count >= 20 else 5.0)
-
-            if has_contradictions:
+            if is_off_topic:
+                # Answer completely missed core concepts and shifted domains
+                adjusted_sim = min(semantic_sim * 0.35, 0.25)
+                technical_score = round(max(5.0, min(18.0, adjusted_sim * 60.0)), 1)
+                relevance_score = round(max(5.0, min(25.0, adjusted_sim * 80.0)), 1)
+                completeness_score = round(max(0.0, min(15.0, adjusted_sim * 40.0)), 1)
+                clarity_score = round(min(85.0, 50.0 + (25.0 if word_count >= 25 else 10.0) + (10.0 if "." in cleaned else 0.0)), 1)
+                overall_score = round(
+                    (relevance_score * 0.25) +
+                    (technical_score * 0.35) +
+                    (completeness_score * 0.20) +
+                    (clarity_score * 0.20),
+                    1,
+                )
+            elif has_contradictions:
+                base_tech = (semantic_sim * 45.0) + (coverage_ratio * 45.0) + (10.0 if word_count >= 20 else 5.0)
                 technical_score = round(max(10.0, base_tech - contra_penalty), 1)
                 relevance_score = round(min(100.0, max(25.0, 35.0 + (semantic_sim * 40.0) + (coverage_ratio * 20.0) - (len(contradictions) * 15.0))), 1)
                 completeness_score = round(min(100.0, max(20.0, 30.0 + (coverage_ratio * 50.0) - (len(contradictions) * 15.0))), 1)
+                clarity_score = round(min(100.0, 50.0 + (25.0 if word_count >= 25 else 10.0) + (25.0 if "." in cleaned else 10.0)), 1)
+                overall_score = round(
+                    (relevance_score * 0.25) +
+                    (technical_score * 0.35) +
+                    (completeness_score * 0.20) +
+                    (clarity_score * 0.20),
+                    1,
+                )
             else:
-                # High-quality factual answer
+                base_tech = (semantic_sim * 45.0) + (coverage_ratio * 45.0) + (10.0 if word_count >= 20 else 5.0)
                 if coverage_ratio >= 0.5 and semantic_sim >= 0.5:
                     technical_score = round(min(100.0, max(base_tech, 70.0 + (coverage_ratio * 25.0))), 1)
                 else:
                     technical_score = round(min(100.0, max(20.0, base_tech)), 1)
                 relevance_score = round(min(100.0, 40.0 + (semantic_sim * 35.0) + (coverage_ratio * 20.0) + (min(word_count, 100) / 100.0 * 5.0)), 1)
                 completeness_score = round(min(100.0, 30.0 + (coverage_ratio * 60.0) + (10.0 if word_count >= 40 else 0.0)), 1)
+                clarity_score = round(min(100.0, 50.0 + (25.0 if word_count >= 25 else 10.0) + (25.0 if "." in cleaned else 10.0)), 1)
+                overall_score = round(
+                    (relevance_score * 0.25) +
+                    (technical_score * 0.35) +
+                    (completeness_score * 0.20) +
+                    (clarity_score * 0.20),
+                    1,
+                )
 
-            clarity_score = round(min(100.0, 50.0 + (25.0 if word_count >= 25 else 10.0) + (25.0 if "." in cleaned else 10.0)), 1)
-            overall_score = round(
-                (relevance_score * 0.25) +
-                (technical_score * 0.35) +
-                (completeness_score * 0.20) +
-                (clarity_score * 0.20),
-                1,
-            )
-
-        # 6. Actionable feedback & tips
+        # 8. Actionable feedback & tips
         tips = []
         if has_contradictions:
             for c in contradictions:
                 tips.append(f"Factual Correction: {c}")
-        if missing_points:
+        elif not is_behavioral and is_off_topic:
+            tips.append("Make sure to directly address the specific data structures, algorithms, or mechanics requested.")
+            tips.append(f"Focus on core points: {', '.join(missing_points[:2]) if missing_points else 'the question subject'}.")
+        elif missing_points:
             tips.append(f"Make sure to address key aspects such as: {', '.join(missing_points[:2])}.")
-        if word_count < 35:
+        if word_count < 35 and not (not is_behavioral and is_off_topic):
             tips.append("Aim for a more comprehensive explanation (40-100 words) to highlight depth of understanding.")
         if "." not in cleaned:
             tips.append("Organize your thoughts into distinct sentences or bullet points for enhanced clarity.")
@@ -397,6 +517,12 @@ class OfflineDatasetLLMProvider(BaseLLMProvider):
                 "While some related vocabulary was present, core architectural facts were inverted."
             )
             revise_concepts = [c.split(":")[0] for c in contradictions] + (missing_points if missing_points else expected_key_points[:1])
+        elif not is_behavioral and is_off_topic:
+            detailed_fb = (
+                f"The response did not address the required technical concepts (covered 0 of {len(expected_key_points)} key points). "
+                "The explanation shifted into an unrelated domain rather than explaining the expected data structure architecture."
+            )
+            revise_concepts = missing_points[:2] if missing_points else expected_key_points[:2]
         else:
             detailed_fb = (
                 f"You covered {len(matched_points)} of {len(expected_key_points)} core discussion points. "

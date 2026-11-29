@@ -14,6 +14,8 @@ import {
   Sliders,
   CheckCircle2,
   Mic,
+  Loader2,
+  RotateCcw,
 } from "lucide-react";
 import { InterviewSessionOut } from "@/types/interview";
 
@@ -38,7 +40,24 @@ export default function InterviewSetupPage() {
   const [isLoadingResumes, setIsLoadingResumes] = useState<boolean>(false);
   const [resumeError, setResumeError] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
+  const [submittingStage, setSubmittingStage] = useState<number>(0);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Progressive loading stage timer for long Ollama question synthesis
+  useEffect(() => {
+    if (!isSubmitting) {
+      setSubmittingStage(0);
+      return;
+    }
+    const t1 = setTimeout(() => setSubmittingStage(1), 3500);
+    const t2 = setTimeout(() => setSubmittingStage(2), 9000);
+    const t3 = setTimeout(() => setSubmittingStage(3), 18000);
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      clearTimeout(t3);
+    };
+  }, [isSubmitting]);
 
   const loadResumes = useCallback(async () => {
     setIsLoadingResumes(true);
@@ -115,7 +134,10 @@ export default function InterviewSetupPage() {
 
   const handleStartInterview = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (isSubmitting) return;
+
     setIsSubmitting(true);
+    setSubmittingStage(0);
     setErrorMsg(null);
 
     const skills = skillsInput
@@ -180,9 +202,26 @@ export default function InterviewSetupPage() {
       </div>
 
       {errorMsg && (
-        <div className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 flex items-start gap-2.5 text-xs font-semibold">
-          <AlertCircle className="w-4 h-4 shrink-0 text-red-500 mt-0.5" />
-          <span>{errorMsg}</span>
+        <div
+          role="alert"
+          className="p-4 rounded-xl bg-red-50 border border-red-200 text-red-700 flex items-start justify-between gap-3 text-xs font-semibold"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertCircle className="w-4 h-4 shrink-0 text-red-500 mt-0.5" />
+            <div>
+              <p className="font-bold">Failed to initialize interview</p>
+              <p className="text-red-600 mt-0.5 font-normal">{errorMsg}</p>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={handleStartInterview}
+            disabled={isSubmitting}
+            className="px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg shrink-0 text-xs shadow-sm flex items-center gap-1.5 transition disabled:opacity-50"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span>Retry Setup</span>
+          </button>
         </div>
       )}
 
@@ -202,7 +241,8 @@ export default function InterviewSetupPage() {
               <select
                 value={targetRole}
                 onChange={(e) => setTargetRole(e.target.value)}
-                className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#202B38] focus:outline-none focus:border-[#123E63]"
+                disabled={isSubmitting}
+                className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#202B38] focus:outline-none focus:border-[#123E63] disabled:opacity-60"
               >
                 <option value="Software Developer">Software Developer (General SDE)</option>
                 <option value="Python Developer">Python Developer</option>
@@ -220,7 +260,8 @@ export default function InterviewSetupPage() {
               <select
                 value={interviewType}
                 onChange={(e) => setInterviewType(e.target.value)}
-                className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#202B38] focus:outline-none focus:border-[#123E63]"
+                disabled={isSubmitting}
+                className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#202B38] focus:outline-none focus:border-[#123E63] disabled:opacity-60"
               >
                 <option value="mixed">Mixed (Technical + Behavioral + Project)</option>
                 <option value="technical">Technical Only (Data Structures & Systems)</option>
@@ -236,7 +277,8 @@ export default function InterviewSetupPage() {
               <select
                 value={experienceLevel}
                 onChange={(e) => setExperienceLevel(e.target.value)}
-                className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#202B38] focus:outline-none focus:border-[#123E63]"
+                disabled={isSubmitting}
+                className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#202B38] focus:outline-none focus:border-[#123E63] disabled:opacity-60"
               >
                 <option value="Beginner">Beginner (College Student / Fresher)</option>
                 <option value="Intermediate">Intermediate (1-2 Years / Internships)</option>
@@ -251,7 +293,8 @@ export default function InterviewSetupPage() {
               <select
                 value={durationMinutes}
                 onChange={(e) => setDurationMinutes(Number(e.target.value))}
-                className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#202B38] focus:outline-none focus:border-[#123E63]"
+                disabled={isSubmitting}
+                className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#202B38] focus:outline-none focus:border-[#123E63] disabled:opacity-60"
               >
                 <option value={10}>10 Minutes (Quick 3-Question Practice)</option>
                 <option value={15}>15 Minutes (Standard 5-Question Session)</option>
@@ -269,7 +312,8 @@ export default function InterviewSetupPage() {
               placeholder="e.g. React, PostgreSQL, Docker, FastApi, System Design"
               value={skillsInput}
               onChange={(e) => setSkillsInput(e.target.value)}
-              className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#202B38] focus:outline-none focus:border-[#123E63]"
+              disabled={isSubmitting}
+              className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#202B38] focus:outline-none focus:border-[#123E63] disabled:opacity-60"
             />
           </div>
 
@@ -300,7 +344,7 @@ export default function InterviewSetupPage() {
             <select
               value={selectedResumeId}
               onChange={(e) => setSelectedResumeId(e.target.value)}
-              disabled={isLoadingResumes}
+              disabled={isLoadingResumes || isSubmitting}
               className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3.5 py-2.5 text-xs font-medium text-[#202B38] focus:outline-none focus:border-[#123E63] disabled:opacity-60"
             >
               <option value="">Do not use resume (Generic Questions)</option>
@@ -322,16 +366,42 @@ export default function InterviewSetupPage() {
           </div>
         </div>
 
+        {/* Question Generation Loading State Indicator */}
+        {isSubmitting && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="bg-[#123E63]/5 border border-[#123E63]/20 rounded-2xl p-5 flex items-start sm:items-center gap-3.5 transition animate-pulse"
+          >
+            <Loader2 className="w-5 h-5 text-[#F5A623] animate-spin shrink-0 mt-0.5 sm:mt-0" />
+            <div className="space-y-0.5">
+              <p className="text-xs font-bold text-[#123E63]">
+                {submittingStage === 0 && (selectedResumeId ? "Generating questions based on your resume..." : "Preparing your interview questions...")}
+                {submittingStage === 1 && `Synthesizing customized technical scenarios for ${targetRole}...`}
+                {submittingStage === 2 && "Structuring transparent multi-criteria evaluation rubrics..."}
+                {submittingStage >= 3 && "Finalizing session setup with local AI engine..."}
+              </p>
+              <p className="text-[11px] text-[#8993A0]">
+                Generating tailored questions with grounded rubrics. Local processing time varies based on system hardware.
+              </p>
+            </div>
+          </div>
+        )}
+
         <div className="flex justify-end">
           <button
             type="submit"
             disabled={isSubmitting}
-            className="flex items-center gap-2 bg-[#F5A623] hover:bg-[#E09212] text-white font-bold px-8 py-3 rounded-xl transition shadow-md disabled:opacity-50 text-xs"
+            className="flex items-center gap-2 bg-[#F5A623] hover:bg-[#E09212] text-white font-bold px-8 py-3 rounded-xl transition shadow-md disabled:opacity-50 text-xs focus:outline-none focus:ring-2 focus:ring-[#F5A623]/30"
           >
             {isSubmitting ? (
               <>
-                <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                <span>Generating AI Session...</span>
+                <Loader2 className="w-4 h-4 animate-spin" />
+                <span>
+                  {submittingStage === 0 && (selectedResumeId ? "Generating from Resume..." : "Preparing Questions...")}
+                  {submittingStage === 1 && "Synthesizing Scenarios..."}
+                  {submittingStage >= 2 && "Configuring Rubrics..."}
+                </span>
               </>
             ) : (
               <>

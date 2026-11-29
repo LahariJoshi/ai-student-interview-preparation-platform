@@ -700,3 +700,167 @@ async def test_evaluation_source_transparency_in_ollama_and_fallback():
         )
     assert res_conn["evaluation_source"] == "offline_fallback"
     assert res_conn["evaluation_source"] != "ollama"
+
+
+# ==============================================================================
+# Phase 5.1: Offline Answer Evaluator Accuracy Improvements Tests
+# ==============================================================================
+
+
+@pytest.mark.asyncio
+async def test_offline_evaluator_evasive_answers():
+    """Verify that evasive/non-knowledge answers are fast-pathed and scored <= 10.0."""
+    offline = OfflineDatasetLLMProvider()
+    evasive_variations = [
+        "I don't know.",
+        "I don’t know",
+        "i have no idea",
+        "I cannot answer this question.",
+        "I am not sure.",
+        "Skip this question.",
+        "skip",
+        "idk",
+        "Pass.",
+        "I haven't learned this yet.",
+        "No idea honestly",
+    ]
+
+    for ans in evasive_variations:
+        result = await offline.evaluate_answer(
+            question="Explain how virtual memory and paging work.",
+            category="technical",
+            expected_key_points=["Page table", "Paging and swapping", "Virtual-to-physical address translation"],
+            reference_answer="Virtual memory abstracts RAM using page tables and paging.",
+            student_answer=ans,
+        )
+        assert result["score"] <= 10.0, f"Score for '{ans}' was {result['score']}, expected <= 10.0"
+        assert result["technical_accuracy_score"] <= 10.0, (
+            f"Technical accuracy for '{ans}' was {result['technical_accuracy_score']}, expected <= 10.0"
+        )
+        assert result["completeness_score"] == 0.0, f"Completeness for '{ans}' was {result['completeness_score']}, expected 0.0"
+        assert result["relevance_score"] <= 10.0
+        assert result["evaluation_source"] == "offline_fallback"
+        assert len(result["concepts_to_revise"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_offline_evaluator_uncertainty_filtering():
+    """Verify that concepts appearing only in uncertain or hedging clauses are not credited."""
+    offline = OfflineDatasetLLMProvider()
+    question = "What are the differences between arrays and linked lists?"
+    key_points = [
+        "Memory allocation: arrays use contiguous memory, linked lists use dynamically allocated nodes",
+        "Access time: arrays provide O(1) random access, linked lists require O(n) sequential traversal",
+        "Insertion/Deletion: linked lists have O(1) pointer updates if position is known, arrays require O(n) shifting",
+    ]
+    ref_answer = (
+        "Arrays store elements in contiguous memory with O(1) random access. "
+        "Linked lists store elements in separate nodes connected by pointers with O(n) traversal."
+    )
+
+    # Candidate knows arrays well, but admits uncertainty regarding linked lists / pointers
+    hedged_answer = (
+        "Arrays store elements in contiguous memory allowing direct indexing. "
+        "For linked lists, I am not sure how they allocate nodes with pointers or references."
+    )
+
+    # Candidate asserts both clearly
+    confident_answer = (
+        "Arrays store elements in contiguous memory allowing direct indexing. "
+        "Linked lists dynamically allocate nodes connected by pointers and references."
+    )
+
+    res_hedged = await offline.evaluate_answer(
+        question=question,
+        category="technical",
+        expected_key_points=key_points,
+        reference_answer=ref_answer,
+        student_answer=hedged_answer,
+    )
+
+    res_confident = await offline.evaluate_answer(
+        question=question,
+        category="technical",
+        expected_key_points=key_points,
+        reference_answer=ref_answer,
+        student_answer=confident_answer,
+    )
+
+    # Confident answer must score higher in technical accuracy and overall score
+    assert res_confident["score"] > res_hedged["score"], (
+        f"Confident ({res_confident['score']}) should exceed hedged ({res_hedged['score']})"
+    )
+    assert res_confident["technical_accuracy_score"] > res_hedged["technical_accuracy_score"]
+
+    # In hedged answer, partial credit is retained for arrays, but missing concepts are flagged
+    assert res_hedged["score"] >= 60.0  # Still gets credit for the correct contiguous array part
+    assert len(res_hedged["concepts_to_revise"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_offline_evaluator_off_topic_and_domain_shift():
+    """Verify that domain-shifted answers sharing keywords are heavily penalized (< 30/100)."""
+    offline = OfflineDatasetLLMProvider()
+    question = "What are the differences between arrays and linked lists?"
+    key_points = [
+        "Memory allocation: arrays use contiguous memory, linked lists use dynamically allocated nodes",
+        "Access time: arrays provide O(1) random access, linked lists require O(n) sequential traversal",
+        "Insertion/Deletion: linked lists have O(1) pointer updates, arrays require O(n) element shifting",
+    ]
+    ref_answer = (
+        "Arrays store elements in contiguous memory with O(1) random access. "
+        "Linked lists store elements in separate nodes connected by pointers with O(n) traversal."
+    )
+
+    off_topic_answer = (
+        "Arrays and linked lists are protocols in networking for DNS queries and IP routing between routers."
+    )
+
+    res_off_topic = await offline.evaluate_answer(
+        question=question,
+        category="technical",
+        expected_key_points=key_points,
+        reference_answer=ref_answer,
+        student_answer=off_topic_answer,
+    )
+
+    # Technical accuracy must be < 30.0 and overall score capped
+    assert res_off_topic["score"] < 30.0, f"Off-topic score was {res_off_topic['score']}, expected < 30.0"
+    assert res_off_topic["technical_accuracy_score"] < 30.0, (
+        f"Technical accuracy was {res_off_topic['technical_accuracy_score']}, expected < 30.0"
+    )
+    assert "off-topic" in res_off_topic["detailed_feedback"].lower() or len(res_off_topic["concepts_to_revise"]) > 0
+
+
+@pytest.mark.asyncio
+async def test_offline_evaluator_legitimate_technical_negation():
+    """Verify that assertive technical negations are credited and not treated as hedging."""
+    offline = OfflineDatasetLLMProvider()
+    question = "What are the differences between arrays and linked lists?"
+    key_points = [
+        "Memory allocation: arrays use contiguous memory, linked lists use dynamically allocated nodes",
+        "Access time: arrays provide O(1) random access, linked lists require O(n) sequential traversal",
+        "Insertion/Deletion: linked lists have O(1) pointer updates, arrays require O(n) element shifting",
+    ]
+    ref_answer = (
+        "Arrays store elements in contiguous memory with O(1) random access. "
+        "Linked lists store elements in separate nodes connected by pointers with O(n) traversal."
+    )
+
+    # Uses negation to make an assertive technical statement
+    negated_technical_answer = (
+        "Linked lists do not store elements contiguously in memory; instead they use pointers to link separate nodes dynamically."
+    )
+
+    res_negated = await offline.evaluate_answer(
+        question=question,
+        category="technical",
+        expected_key_points=key_points,
+        reference_answer=ref_answer,
+        student_answer=negated_technical_answer,
+    )
+
+    assert res_negated["score"] >= 70.0
+    assert res_negated["technical_accuracy_score"] >= 75.0
+    # Must not be flagged as evasive
+    assert "stated you did not know" not in res_negated["detailed_feedback"].lower()

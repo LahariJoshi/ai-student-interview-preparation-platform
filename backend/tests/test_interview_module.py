@@ -106,7 +106,7 @@ async def test_interview_full_api_lifecycle(async_client: AsyncClient, db_sessio
     # 4. Submit answer
     answer_payload = {
         "question_id": first_question["id"],
-        "answer_text": "Mutable objects can be modified in place such as lists and dictionaries, whereas immutable objects like integers and strings cannot. Python passes arguments by object reference.",
+        "answer_text": "In FastAPI, I ensure high performance and maintainability by using async def endpoints for non-blocking I/O, Pydantic schemas for input validation, dependency injection for database pooling, and structured error handling.",
         "is_voice_response": False,
         "duration_seconds": 45.0,
     }
