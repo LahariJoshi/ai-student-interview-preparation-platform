@@ -1,5 +1,7 @@
 import sys
 import asyncio
+import threading
+from contextlib import asynccontextmanager
 
 if sys.platform == "win32":
     try:
@@ -18,11 +20,30 @@ from app.modules.coding.router import router as coding_router
 from app.modules.interview.router import router as interview_router
 from app.modules.dashboard.router import router as dashboard_router
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    FastAPI lifespan context manager handling application startup and shutdown.
+    Pre-warms the SentenceTransformer ATS model asynchronously in a daemon thread.
+    """
+    def _warmup():
+        try:
+            from app.modules.ats.services.semantic_analyzer import get_model
+            get_model()
+        except Exception:
+            pass
+
+    threading.Thread(target=_warmup, daemon=True, name="ats-model-prewarm").start()
+    yield
+
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
 # CORS Middleware (crucial for credentialed HTTP-Only cookies)
@@ -48,21 +69,6 @@ app.include_router(ats_router, prefix=settings.API_V1_STR)
 app.include_router(coding_router, prefix=settings.API_V1_STR)
 app.include_router(interview_router, prefix=settings.API_V1_STR)
 app.include_router(dashboard_router, prefix=settings.API_V1_STR)
-
-
-import threading
-
-
-@app.on_event("startup")
-def preload_ats_model():
-    def _warmup():
-        try:
-            from app.modules.ats.services.semantic_analyzer import get_model
-            get_model()
-        except Exception:
-            pass
-
-    threading.Thread(target=_warmup, daemon=True, name="ats-model-prewarm").start()
 
 
 @app.get("/")
