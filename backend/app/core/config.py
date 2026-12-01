@@ -1,8 +1,19 @@
+import math
+import re
 from pathlib import Path
 from typing import Optional
 from urllib.parse import quote_plus
 
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_DOCKER_CPU_PATTERN = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)$")
+_DOCKER_IMAGE_PATTERN = re.compile(
+    r"^(?:[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?(?::\d+)?/)?"
+    r"[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*"
+    r"(?::(?P<tag>[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}))?"
+    r"(?:@sha256:(?P<digest>[a-f0-9]{64}))?$"
+)
 
 
 class Settings(BaseSettings):
@@ -74,6 +85,89 @@ class Settings(BaseSettings):
     OLLAMA_TEMPERATURE: float = 0.2
     OLLAMA_NUM_CTX: int = 4096
 
+    # Coding Execution Sandbox & Security Policy Settings
+    CODING_EXECUTION_ENGINE: str = "auto"  # "auto", "docker", "host" (dev only)
+    ALLOW_HOST_CODE_EXECUTION_FALLBACK: bool = False  # Safe fail-closed default
+    EXPOSE_HIDDEN_TEST_CASE_STATUS: bool = False  # Strictly False outside development
+
+    # Version-Pinned Docker Sandbox Images
+    DOCKER_PYTHON_IMAGE: str = "interviewready/sandbox-python:1.0.0"
+    DOCKER_NODE_IMAGE: str = "interviewready/sandbox-node:1.0.0"
+    DOCKER_JAVA_IMAGE: str = "interviewready/sandbox-java:1.0.0"
+    DOCKER_CPP_IMAGE: str = "interviewready/sandbox-cpp:1.0.0"
+
+    # Docker Container Resource & Output Limits
+    DOCKER_CONTAINER_BOOT_OVERHEAD_SEC: float = Field(default=4.0, ge=0.5, le=30.0)
+    DOCKER_CPU_LIMIT: str = "0.5"
+    DOCKER_DEFAULT_MEMORY_MB: int = Field(default=128, ge=32, le=2048)
+    DOCKER_JAVA_MEMORY_MB: int = Field(default=256, ge=64, le=4096)
+    DOCKER_DEFAULT_PIDS_LIMIT: int = Field(default=32, ge=8, le=512)
+    DOCKER_JAVA_PIDS_LIMIT: int = Field(default=128, ge=16, le=1024)
+    CODING_MAX_OUTPUT_BYTES: int = Field(default=65536, ge=1024, le=1048576)
+
+    # Coding Endpoint Rate Limits
+    CODING_RATE_LIMIT_ENABLED: bool = True
+    CODING_RATE_LIMIT_WINDOW_SECONDS: int = Field(default=60, ge=1, le=3600)
+    CODING_SUBMISSION_RATE_LIMIT_MAX: int = Field(default=15, ge=1, le=1000)
+    CODING_RUN_RATE_LIMIT_MAX: int = Field(default=30, ge=1, le=1000)
+
+    @field_validator("CODING_EXECUTION_ENGINE")
+    @classmethod
+    def validate_coding_execution_engine(cls, v: str) -> str:
+        clean = (v or "").strip().lower()
+        if clean not in ("auto", "docker", "host"):
+            raise ValueError(
+                f"Invalid CODING_EXECUTION_ENGINE '{v}'. Must be one of: auto, docker, host."
+            )
+        return clean
+
+    @field_validator("DOCKER_CPU_LIMIT", mode="before")
+    @classmethod
+    def validate_docker_cpu_limit(cls, v: object) -> str:
+        if v is None or isinstance(v, bool):
+            raise ValueError("Invalid DOCKER_CPU_LIMIT. Must be a numeric value between 0.1 and 4.0.")
+        clean = str(v).strip()
+        if not clean or not _DOCKER_CPU_PATTERN.fullmatch(clean):
+            raise ValueError(
+                f"Invalid DOCKER_CPU_LIMIT '{v}'. Must be a finite numeric value between 0.1 and 4.0."
+            )
+        cpu_val = float(clean)
+        if not math.isfinite(cpu_val) or cpu_val < 0.1 or cpu_val > 4.0:
+            raise ValueError(
+                f"DOCKER_CPU_LIMIT '{v}' is out of bounds. Permitted range is 0.1 to 4.0 inclusive."
+            )
+        return f"{cpu_val:g}" if "." not in clean else str(cpu_val)
+
+    @field_validator(
+        "DOCKER_PYTHON_IMAGE",
+        "DOCKER_NODE_IMAGE",
+        "DOCKER_JAVA_IMAGE",
+        "DOCKER_CPP_IMAGE",
+    )
+    @classmethod
+    def validate_docker_image_reference(cls, v: str) -> str:
+        clean = (v or "").strip()
+        if not clean or any(ch.isspace() for ch in clean):
+            raise ValueError("Docker image reference cannot be empty or contain whitespace.")
+
+        match = _DOCKER_IMAGE_PATTERN.fullmatch(clean)
+        if not match:
+            raise ValueError(
+                f"Malformed Docker image reference '{v}'. Expected version-pinned format like 'namespace/image:1.0.0'."
+            )
+
+        tag = match.group("tag")
+        digest = match.group("digest")
+        if not tag and not digest:
+            raise ValueError(
+                f"Docker image reference '{v}' must specify an explicit version tag or @sha256 digest."
+            )
+        if tag and tag.lower() == "latest":
+            raise ValueError(
+                f"Docker image reference '{v}' cannot use unpinned ':latest' tag."
+            )
+        return clean
+
     model_config = SettingsConfigDict(
         env_file=(Path(__file__).resolve().parent.parent.parent / ".env", ".env"),
         env_file_encoding="utf-8",
@@ -85,6 +179,13 @@ class Settings(BaseSettings):
         Check if backend is running in a local development/testing environment.
         """
         return self.ENVIRONMENT.lower() in ("development", "dev", "local", "test")
+
+    def should_expose_hidden_test_status(self) -> bool:
+        """
+        Hidden test-case breakdown may only be exposed in development when explicitly opted in.
+        Staging and production always withhold individual hidden test details from API responses.
+        """
+        return self.is_development() and bool(self.EXPOSE_HIDDEN_TEST_CASE_STATUS)
 
     def get_database_url(self) -> str:
         if self.DATABASE_URL:
