@@ -14,6 +14,7 @@ from app.modules.coding.schemas import (
     SubmissionCreate,
     ALLOWED_SUBMISSION_STATUSES,
 )
+from app.modules.coding.services.execution_policy import validate_supported_language
 
 
 def format_submission_dict(submission: CodingSubmission) -> Dict[str, Any]:
@@ -80,10 +81,13 @@ async def create_submission(
     data: SubmissionCreate,
 ) -> Dict[str, Any]:
     """
-    Validate question existence, create a new submission in 'pending' status,
-    and persist to database.
+    Validate language support and question existence, create a new submission
+    in 'pending' status, and persist to database.
     """
-    # 1. Verify question exists (by UUID or slug)
+    # 1. Enforce supported execution languages before any DB query/insertion
+    canonical_lang = validate_supported_language(data.language)
+
+    # 2. Verify question exists (by UUID or slug)
     target_qid = data.question_id
     if isinstance(target_qid, str):
         try:
@@ -103,12 +107,12 @@ async def create_submission(
             detail="Coding question not found.",
         )
 
-    # 2. Create submission record
+    # 3. Create submission record
     submission = CodingSubmission(
         id=uuid.uuid4(),
         user_id=user_id,
         question_id=question.id,
-        language=data.language.strip().lower(),
+        language=canonical_lang,
         code=data.code,
         status="pending",
     )

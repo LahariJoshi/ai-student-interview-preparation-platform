@@ -2,34 +2,45 @@ import ast
 import asyncio
 import io
 import json
+import logging
 import os
 import re
 import shutil
-import signal
-import subprocess
 import sys
-import threading
 import tempfile
 import time
 import uuid
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
 from sqlalchemy import select
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status as http_status
 
+from app.core.config import settings
 from app.db.models.coding import (
     CodingQuestion,
     CodingTestCase,
     CodingSubmission,
     CodingResult,
 )
-from app.modules.coding.schemas import (
-    ALLOWED_LANGUAGES,
+from app.modules.coding.services.execution_policy import (
+    ExecutionPolicyDecision,
+    ExecutionPolicyError,
+    validate_supported_language,
+)
+from app.modules.coding.services.sandbox_runner import (
+    CodeExecutionRequest,
+    CodeExecutionResult,
+    CodeRunner,
+    get_code_runner,
 )
 from app.modules.coding.services.test_case_service import normalize_io_text
 from app.modules.coding.services.submission_service import format_submission_dict
 from app.modules.coding.services.performance_service import compute_submission_score
+
+logger = logging.getLogger(__name__)
 
 
 
@@ -189,11 +200,46 @@ def outputs_match(actual: str, expected: str) -> bool:
 # PYTHON EXECUTION HARNESS
 # ============================================================================
 
+HARNESS_DEFAULT_MAX_OUTPUT_BYTES = 65536
+
+
+def _get_configured_max_output_bytes() -> int:
+    """Return configured combined stdout/stderr limit in bytes (always positive)."""
+    return max(1, int(settings.CODING_MAX_OUTPUT_BYTES))
+
+
+def _format_harness_limit_label(max_bytes: int) -> str:
+    if max_bytes >= 1024 and max_bytes % 1024 == 0:
+        return f"{max_bytes // 1024}KB"
+    return f"{max_bytes} bytes"
+
+
+def _render_python_runner_script(max_output_bytes: int) -> str:
+    label = _format_harness_limit_label(max_output_bytes)
+    return (
+        PYTHON_RUNNER_SCRIPT
+        .replace("HARNESS_MAX_OUTPUT_BYTES = 65536", f"HARNESS_MAX_OUTPUT_BYTES = {int(max_output_bytes)}", 1)
+        .replace("HARNESS_LIMIT_LABEL = '64KB'", f"HARNESS_LIMIT_LABEL = {json.dumps(label)}", 1)
+    )
+
+
+def _render_js_runner_script(max_output_bytes: int) -> str:
+    label = _format_harness_limit_label(max_output_bytes)
+    return (
+        JS_RUNNER_TEMPLATE
+        .replace("const HARNESS_MAX_OUTPUT_BYTES = 65536;", f"const HARNESS_MAX_OUTPUT_BYTES = {int(max_output_bytes)};", 1)
+        .replace("const HARNESS_LIMIT_LABEL = '64KB';", f"const HARNESS_LIMIT_LABEL = {json.dumps(label)};", 1)
+    )
+
+
 PYTHON_RUNNER_SCRIPT = r"""
 import sys
 import io
 import json
 import ast
+
+HARNESS_MAX_OUTPUT_BYTES = 65536
+HARNESS_LIMIT_LABEL = '64KB'
 
 def safe_parse_arg(val_str):
     val_str = val_str.strip()
@@ -213,7 +259,7 @@ def format_output(obj):
     return str(obj)
 
 class BoundedStringIO(io.StringIO):
-    def __init__(self, max_bytes=65536):
+    def __init__(self, max_bytes=HARNESS_MAX_OUTPUT_BYTES):
         super().__init__()
         self.max_bytes = max_bytes
         self.total_bytes = 0
@@ -223,12 +269,12 @@ class BoundedStringIO(io.StringIO):
             return 0
         self.total_bytes += len(s.encode("utf-8", errors="replace"))
         if self.total_bytes > self.max_bytes:
-            raise RuntimeError("Output Limit Exceeded: Standard output exceeded maximum size limit of 64KB.")
+            raise RuntimeError(f"Output Limit Exceeded: Standard output exceeded maximum size limit of {HARNESS_LIMIT_LABEL}.")
         return super().write(s)
 
 def main():
     input_str = sys.stdin.read()
-    captured_stdout = BoundedStringIO(max_bytes=65536)
+    captured_stdout = BoundedStringIO(max_bytes=HARNESS_MAX_OUTPUT_BYTES)
     real_stdout = sys.stdout
     real_stdin = sys.stdin
     sys.stdout = captured_stdout
@@ -357,251 +403,403 @@ if __name__ == "__main__":
 
 
 # ============================================================================
-# SUBPROCESS EXECUTION ENGINE
+# SANDBOXED EXECUTION SESSION LIFECYCLE (Preflight -> Compile -> Execute)
 # ============================================================================
 
-def terminate_process_tree_sync(proc_or_pid: Any) -> None:
-    """
-    Forcefully terminate a process and its entire descendant process tree synchronously.
-    Uses Windows `taskkill /F /T /PID` on Windows,
-    and process group kill via `os.killpg(os.getpgid(pid), signal.SIGKILL)` on POSIX.
-    """
-    if proc_or_pid is None:
-        return
-    pid = proc_or_pid if isinstance(proc_or_pid, int) else getattr(proc_or_pid, "pid", None)
-    if not pid:
-        return
+@dataclass(frozen=True)
+class _ExecutionPreflight:
+    """Validated language, workspace roots, runner policy, and pre-check results."""
 
-    if sys.platform == "win32":
-        try:
-            subprocess.run(
-                ["taskkill", "/F", "/T", "/PID", str(pid)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=3.0,
-                check=False,
-            )
-        except Exception:
-            if hasattr(proc_or_pid, "kill"):
-                try:
-                    proc_or_pid.kill()
-                except Exception:
-                    pass
+    language: str
+    code: str
+    eval_root: Path
+    src_dir: Path
+    build_dir: Path
+    runner: CodeRunner
+    decision: ExecutionPolicyDecision
+    security_verdict: Optional[str] = None
+    security_error: Optional[str] = None
+
+
+@dataclass
+class _PreparedExecutionSession:
+    """Prepared evaluation session shared across compilation and all test cases."""
+
+    preflight: _ExecutionPreflight
+    exec_cmd: List[str]
+    host_env: Optional[Dict[str, str]] = None
+    compile_error: Optional[str] = None
+
+
+def _cleanup_eval_root(eval_root: Optional[Path]) -> None:
+    if eval_root is not None:
+        shutil.rmtree(eval_root, ignore_errors=True)
+
+
+def _build_scrubbed_host_env(include_python_path: bool = False) -> Dict[str, str]:
+    """Build minimal host environment for development-only `HostSubprocessRunner`."""
+    system_root = os.environ.get("SYSTEMROOT", "C:\\Windows")
+    base_path = os.environ.get("PATH", "")
+    if include_python_path:
+        path_val = os.path.dirname(sys.executable) + os.pathsep + os.path.join(system_root, "System32")
     else:
-        try:
-            pgid = os.getpgid(pid)
-            os.killpg(pgid, signal.SIGKILL)
-        except Exception:
-            if hasattr(proc_or_pid, "kill"):
-                try:
-                    proc_or_pid.kill()
-                except Exception:
-                    pass
-
-    if hasattr(proc_or_pid, "wait"):
-        try:
-            proc_or_pid.wait(timeout=1.0)
-        except Exception:
-            pass
+        path_val = base_path
+    return {
+        "SYSTEMROOT": system_root,
+        "PATH": path_val,
+        "PYTHONUNBUFFERED": "1",
+        "PYTHONDONTWRITEBYTECODE": "1",
+    }
 
 
-async def terminate_process_tree(proc: Any) -> None:
+def _preflight_execution_session(language: str, code: str) -> _ExecutionPreflight:
     """
-    Async wrapper for terminate_process_tree_sync to preserve backward compatibility.
+    Validate language support, allocate isolated src/build directories inside an
+    evaluation-owned root, verify Docker/runner availability, and run applicable
+    static security pre-checks BEFORE transitioning submission status to 'running'.
     """
-    await asyncio.to_thread(terminate_process_tree_sync, proc)
-
-
-async def communicate_bounded(
-    proc: asyncio.subprocess.Process,
-    input_bytes: bytes = b"",
-    max_bytes: int = MAX_OUTPUT_BYTES,
-) -> Tuple[bytes, bytes, bool]:
-    """
-    Safely stream stdin and read stdout/stderr up to a strict maximum byte limit.
-    If the accumulated output exceeds max_bytes, terminates the process tree immediately
-    to prevent memory exhaustion Denial-of-Service attacks.
-    Returns (stdout_bytes, stderr_bytes, limit_exceeded).
-    """
-    stdout_chunks: List[bytes] = []
-    stderr_chunks: List[bytes] = []
-    total_bytes = 0
-    limit_exceeded = False
-
-    async def _feed():
-        if input_bytes and proc.stdin:
-            try:
-                proc.stdin.write(input_bytes)
-                await proc.stdin.drain()
-            except (BrokenPipeError, ConnectionResetError):
-                pass
-            finally:
-                try:
-                    proc.stdin.close()
-                    await proc.stdin.wait_closed()
-                except Exception:
-                    pass
-        elif proc.stdin:
-            try:
-                proc.stdin.close()
-                await proc.stdin.wait_closed()
-            except Exception:
-                pass
-
-    async def _read_stream(reader: Optional[asyncio.StreamReader], chunks: List[bytes]):
-        nonlocal total_bytes, limit_exceeded
-        if not reader:
-            return
-        while True:
-            try:
-                chunk = await reader.read(4096)
-            except Exception:
-                break
-            if not chunk:
-                break
-            chunks.append(chunk)
-            total_bytes += len(chunk)
-            if total_bytes > max_bytes:
-                limit_exceeded = True
-                await terminate_process_tree(proc)
-                break
-
+    lang = validate_supported_language(language)
+    eval_root = Path(tempfile.mkdtemp(prefix="ir_coding_eval_"))
     try:
-        feed_task = asyncio.create_task(_feed())
-        stdout_task = asyncio.create_task(_read_stream(proc.stdout, stdout_chunks))
-        stderr_task = asyncio.create_task(_read_stream(proc.stderr, stderr_chunks))
+        src_dir = eval_root / "src"
+        build_dir = eval_root / "build"
+        src_dir.mkdir(parents=True, exist_ok=True)
+        build_dir.mkdir(parents=True, exist_ok=True)
 
-        await asyncio.gather(feed_task, stdout_task, stderr_task, return_exceptions=True)
-        await proc.wait()
-    finally:
-        if getattr(proc, "_transport", None):
-            for fd in (0, 1, 2):
-                try:
-                    tp = proc._transport.get_pipe_transport(fd)
-                    if tp and not tp.is_closing():
-                        tp.close()
-                except Exception:
-                    pass
-
-    return b"".join(stdout_chunks), b"".join(stderr_chunks), limit_exceeded
-
-
-def run_subprocess_sync(
-    cmd: List[str],
-    input_str: Optional[str] = None,
-    cwd: Optional[str] = None,
-    env: Optional[Dict[str, str]] = None,
-    timeout_sec: float = 2.0,
-    max_output_bytes: int = MAX_OUTPUT_BYTES,
-) -> Tuple[int, str, str, bool, float]:
-    """
-    Run a child process synchronously using subprocess.Popen.
-    Returns (returncode, stdout_str, stderr_str, timed_out, elapsed_ms).
-    Handles process termination/killing on timeout and output limit across Windows and Unix.
-    Immune to asyncio SelectorEventLoop / ProactorEventLoop limitations.
-    """
-    start_time = time.perf_counter()
-    timed_out = False
-    limit_exceeded = False
-    stdout_chunks: List[bytes] = []
-    stderr_chunks: List[bytes] = []
-    total_bytes = 0
-    lock = threading.Lock()
-
-    input_bytes = input_str.encode("utf-8") if input_str is not None else None
-
-    creationflags = 0
-    if sys.platform == "win32":
-        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
-
-    try:
-        proc = subprocess.Popen(
-            cmd,
-            stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            cwd=cwd,
-            env=env,
-            creationflags=creationflags,
+        runner, decision = get_code_runner(
+            language=lang,
+            app_settings=settings,
+            allowed_mount_roots=[eval_root],
         )
-    except Exception as e:
-        elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
-        return -1, "", str(e), False, elapsed_ms
 
-    def _reader(pipe, chunks_list):
-        nonlocal total_bytes, limit_exceeded
-        if not pipe:
-            return
-        try:
-            while True:
-                chunk = pipe.read(4096)
-                if not chunk:
-                    break
-                with lock:
-                    chunks_list.append(chunk)
-                    total_bytes += len(chunk)
-                    if total_bytes > max_output_bytes:
-                        limit_exceeded = True
-                        terminate_process_tree_sync(proc)
-                        break
-        except Exception:
-            pass
-        finally:
-            try:
-                pipe.close()
-            except Exception:
-                pass
+        security_verdict = None
+        security_error = None
+        if lang == "python":
+            security_verdict, security_error = validate_python_code_security(code)
+        elif lang in ("javascript", "typescript"):
+            security_verdict, security_error = validate_javascript_code_security(code)
 
-    t_out = threading.Thread(target=_reader, args=(proc.stdout, stdout_chunks))
-    t_err = threading.Thread(target=_reader, args=(proc.stderr, stderr_chunks))
-    t_out.daemon = True
-    t_err.daemon = True
-    t_out.start()
-    t_err.start()
+        return _ExecutionPreflight(
+            language=lang,
+            code=code,
+            eval_root=eval_root,
+            src_dir=src_dir,
+            build_dir=build_dir,
+            runner=runner,
+            decision=decision,
+            security_verdict=security_verdict,
+            security_error=security_error,
+        )
+    except Exception:
+        _cleanup_eval_root(eval_root)
+        raise
 
-    if input_bytes and proc.stdin:
-        try:
-            proc.stdin.write(input_bytes)
-            proc.stdin.flush()
-        except (BrokenPipeError, OSError):
-            pass
-        finally:
-            try:
-                proc.stdin.close()
-            except Exception:
-                pass
-    elif proc.stdin:
-        try:
-            proc.stdin.close()
-        except Exception:
-            pass
 
-    try:
-        returncode = proc.wait(timeout=timeout_sec)
-    except subprocess.TimeoutExpired:
-        timed_out = True
-        terminate_process_tree_sync(proc)
-        try:
-            returncode = proc.wait(timeout=1.0)
-        except Exception:
-            returncode = -1
+def _make_error_case_result(
+    verdict: str,
+    error_message: str,
+    expected_output: str,
+    input_data: str,
+    is_sample: bool,
+    execution_time_ms: float = 0.0,
+) -> Dict[str, Any]:
+    return {
+        "passed": False,
+        "verdict": verdict,
+        "execution_time_ms": execution_time_ms,
+        "actual_output": None,
+        "expected_output": expected_output if is_sample else None,
+        "input_data": input_data if is_sample else None,
+        "error_message": error_message,
+    }
 
-    t_out.join(timeout=1.0)
-    t_err.join(timeout=1.0)
 
-    elapsed_ms = round((time.perf_counter() - start_time) * 1000, 2)
-    stdout_bytes = b"".join(stdout_chunks)
-    stderr_bytes = b"".join(stderr_chunks)
+def _classify_typescript_failure(stderr_text: str) -> Tuple[str, str]:
+    cleaned = stderr_text.strip()
+    lower = cleaned.lower()
+    has_ts_unsupported_code = "err_unsupported_typescript_syntax" in lower
+    has_syntax_error = "syntaxerror" in lower
+    if has_ts_unsupported_code or has_syntax_error:
+        has_jsx_hint = (
+            has_ts_unsupported_code
+            or "unexpected token '<'" in lower
+            or "jsx" in lower
+            or "tsx" in lower
+        )
+        msg = cleaned or "TypeScript syntax error."
+        if has_jsx_hint and "tsx" not in lower and "jsx" not in lower:
+            msg = f"TypeScript compilation failed (note: TSX/JSX syntax is not supported): {msg}"
+        return "Compilation Error", msg
+    return "Runtime Error", cleaned or "TypeScript execution error."
 
-    if limit_exceeded:
-        returncode = -1
-        stderr_str = "Output Limit Exceeded: Standard output exceeded maximum size limit of 64KB."
+
+async def _compile_and_prepare_session(preflight: _ExecutionPreflight) -> _PreparedExecutionSession:
+    """
+    Prepare source/harness files inside `preflight.src_dir` / `preflight.build_dir`
+    and compile once per evaluation when targeting Java or C++.
+    """
+    lang = preflight.language
+    code = preflight.code
+    src_dir = preflight.src_dir
+    build_dir = preflight.build_dir
+    is_docker = preflight.decision.engine == "docker"
+    configured_max_bytes = _get_configured_max_output_bytes()
+
+    if lang == "python":
+        (build_dir / "solution.py").write_text(code, encoding="utf-8")
+        (build_dir / "runner.py").write_text(_render_python_runner_script(configured_max_bytes), encoding="utf-8")
+        cmd = ["python3", "/workspace/runner.py"] if is_docker else [sys.executable, "runner.py"]
+        host_env = None if is_docker else _build_scrubbed_host_env(include_python_path=True)
+        return _PreparedExecutionSession(preflight=preflight, exec_cmd=cmd, host_env=host_env)
+
+    if lang == "javascript":
+        (build_dir / "solution.js").write_text(code, encoding="utf-8")
+        has_stdin = any(k in code for k in ("process.stdin", "readline", "readFileSync(0"))
+        if not has_stdin:
+            (build_dir / "runner.js").write_text(_render_js_runner_script(configured_max_bytes), encoding="utf-8")
+        exec_file = "solution.js" if has_stdin else "runner.js"
+        if is_docker:
+            return _PreparedExecutionSession(preflight=preflight, exec_cmd=["node", f"/workspace/{exec_file}"])
+        node_path = shutil.which("node")
+        if not node_path:
+            return _PreparedExecutionSession(
+                preflight=preflight,
+                exec_cmd=[],
+                compile_error="Node.js runtime is not installed on server.",
+            )
+        return _PreparedExecutionSession(
+            preflight=preflight,
+            exec_cmd=[node_path, exec_file],
+            host_env=_build_scrubbed_host_env(),
+        )
+
+    if lang == "typescript":
+        has_stdin = any(k in code for k in ("process.stdin", "readline", "readFileSync(0"))
+        if has_stdin:
+            code_to_run = code
+        else:
+            fn_matches = re.findall(r"(?:function|(?:const|let|var))\s+([A-Za-z0-9_]+)", code)
+            class_matches = re.findall(r"class\s+([A-Za-z0-9_]+)", code)
+            candidates = list(dict.fromkeys(fn_matches + class_matches))
+            candidate_js = "\nconst __CANDIDATE_FNS__ = " + json.dumps(candidates) + ";\n"
+            code_to_run = code + candidate_js + TS_RUNNER_TEMPLATE
+        (build_dir / "solution.ts").write_text(code_to_run, encoding="utf-8")
+        if is_docker:
+            return _PreparedExecutionSession(
+                preflight=preflight,
+                exec_cmd=["node", "--no-warnings", "--experimental-transform-types", "/workspace/solution.ts"],
+            )
+        node_path = shutil.which("node")
+        if not node_path:
+            return _PreparedExecutionSession(
+                preflight=preflight,
+                exec_cmd=[],
+                compile_error="Node.js runtime is not installed on server.",
+            )
+        return _PreparedExecutionSession(
+            preflight=preflight,
+            exec_cmd=[node_path, "--no-warnings", "--experimental-transform-types", "solution.ts"],
+            host_env=_build_scrubbed_host_env(),
+        )
+
+    if lang == "java":
+        class_match = re.search(r"(?:public\s+)?class\s+([A-Za-z0-9_]+)", code)
+        class_name = class_match.group(1) if class_match else "Solution"
+        has_main = bool(re.search(r"public\s+static\s+void\s+main\s*\(", code))
+        prepared_code = re.sub(r"package\s+[^;]+;", "", code)
+        if not class_match:
+            prepared_code = f"import java.util.*;\npublic class Solution {{\n{prepared_code}\n}}"
+            class_name = "Solution"
+
+        (src_dir / f"{class_name}.java").write_text(prepared_code, encoding="utf-8")
+        compile_files = [f"{class_name}.java"]
+        if not has_main:
+            (src_dir / "Runner.java").write_text(JAVA_RUNNER_TEMPLATE, encoding="utf-8")
+            compile_files.append("Runner.java")
+
+        host_env = None
+        if is_docker:
+            compile_cmd = ["javac", "-J-Djava.io.tmpdir=/tmp", "-d", "/build", *[f"/src/{f}" for f in compile_files]]
+            exec_class = class_name if has_main else "Runner"
+            exec_cmd = ["java", "-Xmx128m", "-XX:-UsePerfData", "-Djava.io.tmpdir=/tmp", "-cp", "/workspace", exec_class]
+        else:
+            javac_path = shutil.which("javac")
+            java_path = shutil.which("java")
+            if not javac_path or not java_path:
+                return _PreparedExecutionSession(
+                    preflight=preflight,
+                    exec_cmd=[],
+                    compile_error="Java compiler (javac) or runtime (java) is not installed on server.",
+                )
+            host_env = _build_scrubbed_host_env()
+            compile_cmd = [javac_path, "-d", str(build_dir), *[str(src_dir / f) for f in compile_files]]
+            exec_class = class_name if has_main else "Runner"
+            exec_cmd = [java_path, "-Xmx128m", "-XX:-UsePerfData", "-cp", str(build_dir), exec_class]
+
+        comp_res = await preflight.runner.run(
+            CodeExecutionRequest(
+                language="java",
+                cmd=compile_cmd,
+                work_dir=str(build_dir),
+                timeout_sec=10.0,
+                max_output_bytes=settings.CODING_MAX_OUTPUT_BYTES,
+                stage="compile",
+                readonly_src_dir=str(src_dir),
+                writable_build_dir=str(build_dir),
+                host_env=host_env,
+            )
+        )
+        if comp_res.timed_out:
+            return _PreparedExecutionSession(preflight=preflight, exec_cmd=[], host_env=host_env, compile_error="Compilation timed out.")
+        if comp_res.returncode != 0:
+            return _PreparedExecutionSession(
+                preflight=preflight,
+                exec_cmd=[],
+                host_env=host_env,
+                compile_error=comp_res.stderr.strip()[:2000] or "Java compilation failed.",
+            )
+        return _PreparedExecutionSession(preflight=preflight, exec_cmd=exec_cmd, host_env=host_env)
+
+    # C++
+    (src_dir / "main.cpp").write_text(code, encoding="utf-8")
+    bin_name = "solution.out" if (is_docker or sys.platform != "win32") else "solution.exe"
+    host_env = None
+    if is_docker:
+        compile_cmd = ["g++", "-O2", "-std=c++17", "/src/main.cpp", "-o", f"/build/{bin_name}"]
+        exec_cmd = [f"/workspace/{bin_name}"]
     else:
-        stderr_str = stderr_bytes.decode("utf-8", errors="replace")[:10000]
+        compiler_path = shutil.which("g++") or shutil.which("clang++")
+        if not compiler_path:
+            return _PreparedExecutionSession(
+                preflight=preflight,
+                exec_cmd=[],
+                compile_error="Execution environment for language 'cpp' is not configured on this host. Compiler (g++/clang++) not found.",
+            )
+        host_env = _build_scrubbed_host_env()
+        compile_cmd = [compiler_path, "-O2", "-std=c++17", str(src_dir / "main.cpp"), "-o", str(build_dir / bin_name)]
+        exec_cmd = [str(build_dir / bin_name)]
 
-    stdout_str = stdout_bytes.decode("utf-8", errors="replace")[:10000]
+    comp_res = await preflight.runner.run(
+        CodeExecutionRequest(
+            language="cpp",
+            cmd=compile_cmd,
+            work_dir=str(build_dir),
+            timeout_sec=12.0,
+            max_output_bytes=settings.CODING_MAX_OUTPUT_BYTES,
+            stage="compile",
+            readonly_src_dir=str(src_dir),
+            writable_build_dir=str(build_dir),
+            host_env=host_env,
+        )
+    )
+    if comp_res.timed_out:
+        return _PreparedExecutionSession(preflight=preflight, exec_cmd=[], host_env=host_env, compile_error="C++ compilation timed out.")
+    if comp_res.returncode != 0:
+        return _PreparedExecutionSession(
+            preflight=preflight,
+            exec_cmd=[],
+            host_env=host_env,
+            compile_error=comp_res.stderr.strip()[:2000] or "C++ compilation failed.",
+        )
+    return _PreparedExecutionSession(preflight=preflight, exec_cmd=exec_cmd, host_env=host_env)
 
-    return returncode, stdout_str, stderr_str, timed_out, elapsed_ms
+
+async def _execute_prepared_test_case(
+    session: _PreparedExecutionSession,
+    input_data: str,
+    expected_output: str,
+    is_sample: bool,
+    time_limit_sec: float,
+) -> Dict[str, Any]:
+    """Execute a single test case against an already-prepared and compiled session."""
+    if session.compile_error:
+        return _make_error_case_result(
+            verdict="Compilation Error",
+            error_message=session.compile_error,
+            expected_output=expected_output,
+            input_data=input_data,
+            is_sample=is_sample,
+        )
+
+    lang = session.preflight.language
+    res: CodeExecutionResult = await session.preflight.runner.run(
+        CodeExecutionRequest(
+            language=lang,
+            cmd=session.exec_cmd,
+            work_dir=str(session.preflight.build_dir),
+            input_data=input_data,
+            timeout_sec=time_limit_sec,
+            max_output_bytes=settings.CODING_MAX_OUTPUT_BYTES,
+            stage="execute",
+            host_env=session.host_env,
+        )
+    )
+
+    if res.timed_out:
+        return _make_error_case_result(
+            verdict="Time Limit Exceeded",
+            error_message=f"Time limit exceeded ({time_limit_sec}s).",
+            expected_output=expected_output,
+            input_data=input_data,
+            is_sample=is_sample,
+            execution_time_ms=time_limit_sec * 1000,
+        )
+
+    if res.output_limit_exceeded or "Output Limit Exceeded" in res.stderr:
+        return _make_error_case_result(
+            verdict="Output Limit Exceeded",
+            error_message=f"Output limit exceeded (maximum {settings.CODING_MAX_OUTPUT_BYTES // 1024} KB).",
+            expected_output=expected_output,
+            input_data=input_data,
+            is_sample=is_sample,
+            execution_time_ms=res.elapsed_ms,
+        )
+
+    if res.oom_killed:
+        return _make_error_case_result(
+            verdict="Runtime Error",
+            error_message="Memory limit exceeded (OOM killed).",
+            expected_output=expected_output,
+            input_data=input_data,
+            is_sample=is_sample,
+            execution_time_ms=res.elapsed_ms,
+        )
+
+    if res.returncode != 0:
+        if lang == "python":
+            verdict = "Runtime Error"
+            err_msg = sanitize_traceback(res.stderr) or "Runtime error occurred during execution."
+        elif lang == "javascript":
+            verdict = "Compilation Error" if "SyntaxError" in res.stderr else "Runtime Error"
+            err_msg = res.stderr.strip() or "JavaScript execution error."
+        elif lang == "typescript":
+            verdict, err_msg = _classify_typescript_failure(res.stderr)
+        elif lang == "java":
+            verdict = "Runtime Error"
+            err_msg = res.stderr.strip() or "Java runtime error."
+        else:
+            verdict = "Runtime Error"
+            err_msg = res.stderr.strip() or "C++ runtime error."
+
+        return _make_error_case_result(
+            verdict=verdict,
+            error_message=err_msg,
+            expected_output=expected_output,
+            input_data=input_data,
+            is_sample=is_sample,
+            execution_time_ms=res.elapsed_ms,
+        )
+
+    passed = outputs_match(res.stdout, expected_output)
+    return {
+        "passed": passed,
+        "verdict": "Passed" if passed else "Wrong Answer",
+        "execution_time_ms": res.elapsed_ms,
+        "actual_output": res.stdout.strip() if is_sample else None,
+        "expected_output": expected_output if is_sample else None,
+        "input_data": input_data if is_sample else None,
+        "error_message": None if passed else "Output does not match expected output.",
+    }
 
 
 async def execute_python_test_case(
@@ -611,84 +809,15 @@ async def execute_python_test_case(
     is_sample: bool,
     time_limit_sec: float,
 ) -> Dict[str, Any]:
-    """Execute Python code against a single test case inside a sanitized sandbox directory."""
-    temp_dir = tempfile.mkdtemp(prefix="coding_sandbox_")
-
-    try:
-        solution_path = os.path.join(temp_dir, "solution.py")
-        runner_path = os.path.join(temp_dir, "runner.py")
-
-        with open(solution_path, "w", encoding="utf-8") as f:
-            f.write(code)
-
-        with open(runner_path, "w", encoding="utf-8") as f:
-            f.write(PYTHON_RUNNER_SCRIPT)
-
-        # Environment scrubbing: pass minimal system variables only
-        system_root = os.environ.get("SYSTEMROOT", "C:\\Windows")
-        clean_env = {
-            "SYSTEMROOT": system_root,
-            "PATH": os.path.dirname(sys.executable) + os.pathsep + os.path.join(system_root, "System32"),
-            "PYTHONUNBUFFERED": "1",
-            "PYTHONDONTWRITEBYTECODE": "1",
-        }
-
-        returncode, actual_output, stderr_text, timed_out, exec_time_ms = await asyncio.to_thread(
-            run_subprocess_sync,
-            cmd=[sys.executable, runner_path],
-            input_str=input_data,
-            cwd=temp_dir,
-            env=clean_env,
-            timeout_sec=time_limit_sec,
-        )
-
-        if timed_out:
-            return {
-                "passed": False,
-                "verdict": "Time Limit Exceeded",
-                "execution_time_ms": time_limit_sec * 1000,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": f"Time limit exceeded ({time_limit_sec}s).",
-            }
-        if "Output Limit Exceeded" in stderr_text:
-            return {
-                "passed": False,
-                "verdict": "Output Limit Exceeded",
-                "execution_time_ms": exec_time_ms,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": f"Output limit exceeded (maximum {MAX_OUTPUT_BYTES // 1024} KB).",
-            }
-
-
-        if returncode != 0:
-            clean_err = sanitize_traceback(stderr_text)
-            return {
-                "passed": False,
-                "verdict": "Runtime Error",
-                "execution_time_ms": exec_time_ms,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": clean_err or "Runtime error occurred during execution.",
-            }
-
-        passed = outputs_match(actual_output, expected_output)
-        return {
-            "passed": passed,
-            "verdict": "Passed" if passed else "Wrong Answer",
-            "execution_time_ms": exec_time_ms,
-            "actual_output": actual_output.strip() if is_sample else None,
-            "expected_output": expected_output if is_sample else None,
-            "input_data": input_data if is_sample else None,
-            "error_message": None if passed else "Output does not match expected output.",
-        }
-
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    """Execute Python code against a single test case via the configured CodeRunner."""
+    return await execute_test_case(
+        code=code,
+        language="python",
+        input_data=input_data,
+        expected_output=expected_output,
+        is_sample=is_sample,
+        time_limit_sec=time_limit_sec,
+    )
 
 
 JS_RUNNER_TEMPLATE = r"""
@@ -698,9 +827,19 @@ const vm = require('vm');
 const rawInput = fs.readFileSync(0, 'utf8').trim();
 const userCode = fs.readFileSync('solution.js', 'utf8');
 
+const HARNESS_MAX_OUTPUT_BYTES = 65536;
+const HARNESS_LIMIT_LABEL = '64KB';
 let stdout = '';
+let totalStdoutBytes = 0;
 const customConsole = {
-    log: (...args) => { stdout += args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ') + '\n'; },
+    log: (...args) => {
+        const line = args.map(a => typeof a === 'object' ? JSON.stringify(a) : String(a)).join(' ') + '\n';
+        totalStdoutBytes += Buffer.byteLength(line, 'utf8');
+        if (totalStdoutBytes > HARNESS_MAX_OUTPUT_BYTES) {
+            throw new Error(`Output Limit Exceeded: Standard output exceeded maximum size limit of ${HARNESS_LIMIT_LABEL}.`);
+        }
+        stdout += line;
+    },
     error: (...args) => { console.error(...args); },
     warn: (...args) => { console.warn(...args); }
 };
@@ -716,13 +855,14 @@ const sandbox = {
     clearInterval: clearInterval,
 };
 
+(() => {
 try {
     const context = vm.createContext(sandbox);
     vm.runInContext(userCode, context);
 
     if (stdout.trim().length > 0) {
         process.stdout.write(stdout.trim());
-        process.exit(0);
+        return;
     }
 
     let targetFn = null;
@@ -746,7 +886,7 @@ try {
 
     if (!targetFn) {
         process.stdout.write(stdout.trim());
-        process.exit(0);
+        return;
     }
 
     function parseArg(s) {
@@ -779,6 +919,7 @@ try {
     console.error(e.stack || e.message);
     process.exit(1);
 }
+})();
 """
 
 
@@ -1031,95 +1172,15 @@ async def execute_javascript_test_case(
     is_sample: bool,
     time_limit_sec: float,
 ) -> Dict[str, Any]:
-    """Execute JavaScript code using Node.js in an isolated directory with runner harness."""
-    node_path = shutil.which("node")
-    if not node_path:
-        return {
-            "passed": False,
-            "verdict": "Compilation Error",
-            "execution_time_ms": 0.0,
-            "actual_output": None,
-            "expected_output": expected_output if is_sample else None,
-            "input_data": input_data if is_sample else None,
-            "error_message": "Node.js runtime is not installed on server.",
-        }
-
-    temp_dir = tempfile.mkdtemp(prefix="coding_js_sandbox_")
-    start_time = time.perf_counter()
-
-    try:
-        solution_path = os.path.join(temp_dir, "solution.js")
-        runner_path = os.path.join(temp_dir, "runner.js")
-        with open(solution_path, "w", encoding="utf-8") as f:
-            f.write(code)
-        with open(runner_path, "w", encoding="utf-8") as f:
-            f.write(JS_RUNNER_TEMPLATE)
-
-        clean_env = {
-            "SYSTEMROOT": os.environ.get("SYSTEMROOT", "C:\\Windows"),
-            "PATH": os.environ.get("PATH", ""),
-        }
-
-        # If code explicitly handles process.stdin, execute solution directly; otherwise use runner harness
-        has_stdin_handling = any(k in code for k in ("process.stdin", "readline", "readFileSync(0"))
-        exec_script = solution_path if has_stdin_handling else runner_path
-
-        returncode, actual_output, stderr_text, timed_out, exec_time_ms = await asyncio.to_thread(
-            run_subprocess_sync,
-            cmd=[node_path, exec_script],
-            input_str=input_data,
-            cwd=temp_dir,
-            env=clean_env,
-            timeout_sec=time_limit_sec,
-        )
-
-        if timed_out:
-            return {
-                "passed": False,
-                "verdict": "Time Limit Exceeded",
-                "execution_time_ms": time_limit_sec * 1000,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": f"Time limit exceeded ({time_limit_sec}s).",
-            }
-        if "Output Limit Exceeded" in stderr_text:
-            return {
-                "passed": False,
-                "verdict": "Output Limit Exceeded",
-                "execution_time_ms": exec_time_ms,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": f"Output limit exceeded (maximum {MAX_OUTPUT_BYTES // 1024} KB).",
-            }
-
-
-        if returncode != 0:
-            verdict = "Compilation Error" if "SyntaxError" in stderr_text else "Runtime Error"
-            return {
-                "passed": False,
-                "verdict": verdict,
-                "execution_time_ms": exec_time_ms,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": stderr_text.strip() or "JavaScript execution error.",
-            }
-
-        passed = outputs_match(actual_output, expected_output)
-        return {
-            "passed": passed,
-            "verdict": "Passed" if passed else "Wrong Answer",
-            "execution_time_ms": exec_time_ms,
-            "actual_output": actual_output.strip() if is_sample else None,
-            "expected_output": expected_output if is_sample else None,
-            "input_data": input_data if is_sample else None,
-            "error_message": None if passed else "Output does not match expected output.",
-        }
-
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    """Execute JavaScript code against a single test case via the configured CodeRunner."""
+    return await execute_test_case(
+        code=code,
+        language="javascript",
+        input_data=input_data,
+        expected_output=expected_output,
+        is_sample=is_sample,
+        time_limit_sec=time_limit_sec,
+    )
 
 
 TS_RUNNER_TEMPLATE = r"""
@@ -1192,98 +1253,15 @@ async def execute_typescript_test_case(
     is_sample: bool,
     time_limit_sec: float,
 ) -> Dict[str, Any]:
-    """Execute TypeScript code using Node.js with native type-stripping in an isolated directory."""
-    node_path = shutil.which("node")
-    if not node_path:
-        return {
-            "passed": False,
-            "verdict": "Compilation Error",
-            "execution_time_ms": 0.0,
-            "actual_output": None,
-            "expected_output": expected_output if is_sample else None,
-            "input_data": input_data if is_sample else None,
-            "error_message": "Node.js runtime is not installed on server.",
-        }
-
-    temp_dir = tempfile.mkdtemp(prefix="coding_ts_sandbox_")
-
-    try:
-        solution_path = os.path.join(temp_dir, "solution.ts")
-
-        has_stdin_handling = any(k in code for k in ("process.stdin", "readline", "readFileSync(0"))
-        if has_stdin_handling:
-            code_to_run = code
-        else:
-            fn_matches = re.findall(r"(?:function|(?:const|let|var))\s+([A-Za-z0-9_]+)", code)
-            class_matches = re.findall(r"class\s+([A-Za-z0-9_]+)", code)
-            candidates = list(dict.fromkeys(fn_matches + class_matches))
-            candidate_js = "\nconst __CANDIDATE_FNS__ = " + json.dumps(candidates) + ";\n"
-            code_to_run = code + candidate_js + TS_RUNNER_TEMPLATE
-
-        with open(solution_path, "w", encoding="utf-8") as f:
-            f.write(code_to_run)
-
-        clean_env = {
-            "SYSTEMROOT": os.environ.get("SYSTEMROOT", "C:\\Windows"),
-            "PATH": os.environ.get("PATH", ""),
-        }
-
-        returncode, actual_output, stderr_text, timed_out, exec_time_ms = await asyncio.to_thread(
-            run_subprocess_sync,
-            cmd=[node_path, "--no-warnings", "--experimental-strip-types", "solution.ts"],
-            input_str=input_data,
-            cwd=temp_dir,
-            env=clean_env,
-            timeout_sec=time_limit_sec,
-        )
-
-        if timed_out:
-            return {
-                "passed": False,
-                "verdict": "Time Limit Exceeded",
-                "execution_time_ms": time_limit_sec * 1000,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": f"Time limit exceeded ({time_limit_sec}s).",
-            }
-
-        if "Output Limit Exceeded" in stderr_text:
-            return {
-                "passed": False,
-                "verdict": "Output Limit Exceeded",
-                "execution_time_ms": exec_time_ms,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": f"Output limit exceeded (maximum {MAX_OUTPUT_BYTES // 1024} KB).",
-            }
-
-        if returncode != 0:
-            verdict = "Compilation Error" if "SyntaxError" in stderr_text else "Runtime Error"
-            return {
-                "passed": False,
-                "verdict": verdict,
-                "execution_time_ms": exec_time_ms,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": stderr_text.strip() or "TypeScript execution error.",
-            }
-
-        passed = outputs_match(actual_output, expected_output)
-        return {
-            "passed": passed,
-            "verdict": "Passed" if passed else "Wrong Answer",
-            "execution_time_ms": exec_time_ms,
-            "actual_output": actual_output.strip() if is_sample else None,
-            "expected_output": expected_output if is_sample else None,
-            "input_data": input_data if is_sample else None,
-            "error_message": None if passed else "Output does not match expected output.",
-        }
-
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    """Execute TypeScript code against a single test case via the configured CodeRunner."""
+    return await execute_test_case(
+        code=code,
+        language="typescript",
+        input_data=input_data,
+        expected_output=expected_output,
+        is_sample=is_sample,
+        time_limit_sec=time_limit_sec,
+    )
 
 
 async def execute_java_test_case(
@@ -1293,154 +1271,15 @@ async def execute_java_test_case(
     is_sample: bool,
     time_limit_sec: float,
 ) -> Dict[str, Any]:
-    """Execute Java code with javac compilation and Runner.java reflection harness."""
-    javac_path = shutil.which("javac")
-    java_path = shutil.which("java")
-    if not javac_path or not java_path:
-        return {
-            "passed": False,
-            "verdict": "Compilation Error",
-            "execution_time_ms": 0.0,
-            "actual_output": None,
-            "expected_output": expected_output if is_sample else None,
-            "input_data": input_data if is_sample else None,
-            "error_message": "Java compiler (javac) or runtime (java) is not installed on server.",
-        }
-
-    temp_dir = tempfile.mkdtemp(prefix="coding_java_sandbox_")
-    start_time = time.perf_counter()
-
-    try:
-        # Determine class name
-        class_match = re.search(r"(?:public\s+)?class\s+([A-Za-z0-9_]+)", code)
-        class_name = class_match.group(1) if class_match else "Solution"
-
-        # Check if code has a main method
-        has_main = bool(re.search(r"public\s+static\s+void\s+main\s*\(", code))
-
-        # Ensure class is not package-declared
-        prepared_code = re.sub(r"package\s+[^;]+;", "", code)
-        if not class_match:
-            prepared_code = f"import java.util.*;\npublic class Solution {{\n{prepared_code}\n}}"
-            class_name = "Solution"
-
-        java_file_path = os.path.join(temp_dir, f"{class_name}.java")
-        with open(java_file_path, "w", encoding="utf-8") as f:
-            f.write(prepared_code)
-
-        runner_file_path = os.path.join(temp_dir, "Runner.java")
-        with open(runner_file_path, "w", encoding="utf-8") as f:
-            f.write(JAVA_RUNNER_TEMPLATE)
-
-        clean_env = {
-            "SYSTEMROOT": os.environ.get("SYSTEMROOT", "C:\\Windows"),
-            "PATH": os.environ.get("PATH", ""),
-        }
-
-        # Step 1: Compile
-        compile_targets = [f"{class_name}.java"]
-        if not has_main:
-            compile_targets.append("Runner.java")
-
-        c_rc, c_stdout, c_stderr, c_timed_out, _ = await asyncio.to_thread(
-            run_subprocess_sync,
-            cmd=[javac_path] + compile_targets,
-            cwd=temp_dir,
-            env=clean_env,
-            timeout_sec=8.0,
-        )
-
-        if c_timed_out:
-            return {
-                "passed": False,
-                "verdict": "Compilation Error",
-                "execution_time_ms": 8000.0,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": "Compilation timed out.",
-            }
-
-        if c_rc != 0:
-            err_msg = c_stderr.strip()[:2000]
-            return {
-                "passed": False,
-                "verdict": "Compilation Error",
-                "execution_time_ms": 0.0,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": err_msg or "Java compilation failed.",
-            }
-
-        # Step 2: Execute
-        exec_class = class_name if has_main else "Runner"
-        r_rc, actual_output, stderr_text, r_timed_out, exec_time_ms = await asyncio.to_thread(
-            run_subprocess_sync,
-            cmd=[java_path, exec_class],
-            input_str=input_data,
-            cwd=temp_dir,
-            env=clean_env,
-            timeout_sec=time_limit_sec,
-        )
-
-        if r_timed_out:
-            return {
-                "passed": False,
-                "verdict": "Time Limit Exceeded",
-                "execution_time_ms": time_limit_sec * 1000,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": f"Time limit exceeded ({time_limit_sec}s).",
-            }
-        if "Output Limit Exceeded" in stderr_text:
-            return {
-                "passed": False,
-                "verdict": "Output Limit Exceeded",
-                "execution_time_ms": exec_time_ms,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": f"Output limit exceeded (maximum {MAX_OUTPUT_BYTES // 1024} KB).",
-            }
-
-        if "Output Limit Exceeded" in stderr_text:
-            return {
-                "passed": False,
-                "verdict": "Output Limit Exceeded",
-                "execution_time_ms": exec_time_ms,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": f"Output limit exceeded (maximum {MAX_OUTPUT_BYTES // 1024} KB).",
-            }
-
-
-        if r_rc != 0:
-            return {
-                "passed": False,
-                "verdict": "Runtime Error",
-                "execution_time_ms": exec_time_ms,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": stderr_text.strip() or "Java runtime error.",
-            }
-
-        passed = outputs_match(actual_output, expected_output)
-        return {
-            "passed": passed,
-            "verdict": "Passed" if passed else "Wrong Answer",
-            "execution_time_ms": exec_time_ms,
-            "actual_output": actual_output.strip() if is_sample else None,
-            "expected_output": expected_output if is_sample else None,
-            "input_data": input_data if is_sample else None,
-            "error_message": None if passed else "Output does not match expected output.",
-        }
-
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    """Execute Java code against a single test case via the configured CodeRunner."""
+    return await execute_test_case(
+        code=code,
+        language="java",
+        input_data=input_data,
+        expected_output=expected_output,
+        is_sample=is_sample,
+        time_limit_sec=time_limit_sec,
+    )
 
 
 async def execute_cpp_test_case(
@@ -1450,110 +1289,15 @@ async def execute_cpp_test_case(
     is_sample: bool,
     time_limit_sec: float,
 ) -> Dict[str, Any]:
-    """Execute C++ code with g++/clang++ if installed, else return informative notice."""
-    compiler_path = shutil.which("g++") or shutil.which("clang++")
-    if not compiler_path:
-        return {
-            "passed": False,
-            "verdict": "Compilation Error",
-            "execution_time_ms": 0.0,
-            "actual_output": None,
-            "expected_output": expected_output if is_sample else None,
-            "input_data": input_data if is_sample else None,
-            "error_message": "Execution environment for language 'cpp' is not configured on this host. Compiler (g++/clang++) not found.",
-        }
-
-    temp_dir = tempfile.mkdtemp(prefix="coding_cpp_sandbox_")
-    start_time = time.perf_counter()
-
-    try:
-        cpp_file_path = os.path.join(temp_dir, "solution.cpp")
-        exe_file_path = os.path.join(temp_dir, "solution.exe")
-        with open(cpp_file_path, "w", encoding="utf-8") as f:
-            f.write(code)
-
-        clean_env = {
-            "SYSTEMROOT": os.environ.get("SYSTEMROOT", "C:\\Windows"),
-            "PATH": os.environ.get("PATH", ""),
-        }
-
-        # Step 1: Compile
-        c_rc, c_stdout, c_stderr, c_timed_out, _ = await asyncio.to_thread(
-            run_subprocess_sync,
-            cmd=[compiler_path, "-O2", "solution.cpp", "-o", "solution.exe"],
-            cwd=temp_dir,
-            env=clean_env,
-            timeout_sec=12.0,
-        )
-
-        if c_timed_out:
-            return {
-                "passed": False,
-                "verdict": "Compilation Error",
-                "execution_time_ms": 12000.0,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": "C++ compilation timed out.",
-            }
-
-        if c_rc != 0:
-            err_msg = c_stderr.strip()[:2000]
-            return {
-                "passed": False,
-                "verdict": "Compilation Error",
-                "execution_time_ms": 0.0,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": err_msg or "C++ compilation failed.",
-            }
-
-        # Step 2: Execute
-        r_rc, actual_output, stderr_text, r_timed_out, exec_time_ms = await asyncio.to_thread(
-            run_subprocess_sync,
-            cmd=[exe_file_path],
-            input_str=input_data,
-            cwd=temp_dir,
-            env=clean_env,
-            timeout_sec=time_limit_sec,
-        )
-
-        if r_timed_out:
-            return {
-                "passed": False,
-                "verdict": "Time Limit Exceeded",
-                "execution_time_ms": time_limit_sec * 1000,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": f"Time limit exceeded ({time_limit_sec}s).",
-            }
-
-        if r_rc != 0:
-            return {
-                "passed": False,
-                "verdict": "Runtime Error",
-                "execution_time_ms": exec_time_ms,
-                "actual_output": None,
-                "expected_output": expected_output if is_sample else None,
-                "input_data": input_data if is_sample else None,
-                "error_message": stderr_text.strip() or "C++ runtime error.",
-            }
-
-        passed = outputs_match(actual_output, expected_output)
-        return {
-            "passed": passed,
-            "verdict": "Passed" if passed else "Wrong Answer",
-            "execution_time_ms": exec_time_ms,
-            "actual_output": actual_output.strip() if is_sample else None,
-            "expected_output": expected_output if is_sample else None,
-            "input_data": input_data if is_sample else None,
-            "error_message": None if passed else "Output does not match expected output.",
-        }
-
-    finally:
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    """Execute C++ code against a single test case via the configured CodeRunner."""
+    return await execute_test_case(
+        code=code,
+        language="cpp",
+        input_data=input_data,
+        expected_output=expected_output,
+        is_sample=is_sample,
+        time_limit_sec=time_limit_sec,
+    )
 
 
 async def execute_test_case(
@@ -1564,60 +1308,110 @@ async def execute_test_case(
     is_sample: bool,
     time_limit_sec: float = 2.0,
 ) -> Dict[str, Any]:
-    """Route test case execution to the appropriate language sandbox."""
-    lang = language.strip().lower()
+    """Execute a single test case using the sandboxed CodeRunner lifecycle."""
+    preflight = _preflight_execution_session(language, code)
+    try:
+        if preflight.security_verdict:
+            return _make_error_case_result(
+                verdict=preflight.security_verdict,
+                error_message=preflight.security_error or "Security policy violation.",
+                expected_output=expected_output,
+                input_data=input_data,
+                is_sample=is_sample,
+            )
+        session = await _compile_and_prepare_session(preflight)
+        return await _execute_prepared_test_case(
+            session=session,
+            input_data=input_data,
+            expected_output=expected_output,
+            is_sample=is_sample,
+            time_limit_sec=time_limit_sec,
+        )
+    finally:
+        _cleanup_eval_root(preflight.eval_root)
 
-    if lang == "python":
-        return await execute_python_test_case(
-            code=code,
-            input_data=input_data,
-            expected_output=expected_output,
-            is_sample=is_sample,
+
+def _select_higher_priority_verdict(current_verdict: str, case_verdict: str) -> str:
+    """Apply verdict precedence: Compilation Error > OLE > Runtime Error > TLE > Wrong Answer > Accepted."""
+    priority = {
+        "Compilation Error": 5,
+        "Output Limit Exceeded": 4,
+        "Runtime Error": 3,
+        "Time Limit Exceeded": 2,
+        "Wrong Answer": 1,
+        "Accepted": 0,
+    }
+    mapped_case = case_verdict if case_verdict in priority else "Wrong Answer"
+    if priority.get(mapped_case, 1) > priority.get(current_verdict, 0):
+        return mapped_case
+    return current_verdict
+
+
+async def _run_cases_with_session(
+    session: _PreparedExecutionSession,
+    cases: List[CodingTestCase],
+    time_limit_sec: float,
+    include_hidden_io: bool,
+    stringify_case_ids: bool,
+) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
+    """
+    Execute prepared session across all test cases, short-circuiting immediately on
+    compilation failure so zero execution containers are spawned.
+    """
+    test_case_results: List[Dict[str, Any]] = []
+    overall_verdict = "Accepted"
+    first_error_message: Optional[str] = None
+
+    if session.compile_error:
+        overall_verdict = "Compilation Error"
+        first_error_message = session.compile_error
+        for tc in cases:
+            show_io = include_hidden_io or tc.is_sample
+            test_case_results.append(
+                {
+                    "test_case_id": str(tc.id) if stringify_case_ids else tc.id,
+                    "order_index": tc.order_index,
+                    "is_sample": tc.is_sample,
+                    "passed": False,
+                    "verdict": "Compilation Error",
+                    "execution_time_ms": 0.0,
+                    "actual_output": None,
+                    "expected_output": tc.expected_output if show_io else None,
+                    "input_data": tc.input_data if show_io else None,
+                    "error_message": session.compile_error,
+                }
+            )
+        return test_case_results, overall_verdict, first_error_message
+
+    for tc in cases:
+        show_io = include_hidden_io or tc.is_sample
+        run_res = await _execute_prepared_test_case(
+            session=session,
+            input_data=tc.input_data,
+            expected_output=tc.expected_output,
+            is_sample=show_io,
             time_limit_sec=time_limit_sec,
         )
-    elif lang == "javascript":
-        return await execute_javascript_test_case(
-            code=code,
-            input_data=input_data,
-            expected_output=expected_output,
-            is_sample=is_sample,
-            time_limit_sec=time_limit_sec,
-        )
-    elif lang == "typescript":
-        return await execute_typescript_test_case(
-            code=code,
-            input_data=input_data,
-            expected_output=expected_output,
-            is_sample=is_sample,
-            time_limit_sec=time_limit_sec,
-        )
-    elif lang == "java":
-        return await execute_java_test_case(
-            code=code,
-            input_data=input_data,
-            expected_output=expected_output,
-            is_sample=is_sample,
-            time_limit_sec=time_limit_sec,
-        )
-    elif lang in ("cpp", "c++"):
-        return await execute_cpp_test_case(
-            code=code,
-            input_data=input_data,
-            expected_output=expected_output,
-            is_sample=is_sample,
-            time_limit_sec=time_limit_sec,
-        )
-    else:
-        # Graceful notice if runtime is not configured on this host
-        return {
-            "passed": False,
-            "verdict": "Compilation Error",
-            "execution_time_ms": 0.0,
-            "actual_output": None,
-            "expected_output": expected_output if is_sample else None,
-            "input_data": input_data if is_sample else None,
-            "error_message": f"Execution environment for language '{language}' is not configured on this host.",
+        tc_result = {
+            "test_case_id": str(tc.id) if stringify_case_ids else tc.id,
+            "order_index": tc.order_index,
+            "is_sample": tc.is_sample,
+            "passed": run_res["passed"],
+            "verdict": run_res["verdict"],
+            "execution_time_ms": run_res["execution_time_ms"],
+            "actual_output": run_res["actual_output"],
+            "expected_output": run_res["expected_output"],
+            "input_data": run_res["input_data"],
+            "error_message": run_res["error_message"],
         }
+        test_case_results.append(tc_result)
+
+        if not run_res["passed"]:
+            if not first_error_message:
+                first_error_message = run_res["error_message"] or f"Failed on test case {tc.order_index}"
+            overall_verdict = _select_higher_priority_verdict(overall_verdict, run_res["verdict"])
+
+    return test_case_results, overall_verdict, first_error_message
 
 
 # ============================================================================
@@ -1632,12 +1426,11 @@ async def evaluate_submission(
 ) -> Dict[str, Any]:
     """
     Main evaluation pipeline:
-    1. Loads submission, question, and test cases.
-    2. Verifies user ownership if user_id is provided.
-    3. Enforces security pre-checks (AST).
-    4. Runs code in an isolated subprocess against all test cases.
-    5. Evaluates verdicts and records outcome in coding_results.
-    6. Updates submission status to 'completed'.
+    1. Loads submission, question, and test cases & verifies ownership.
+    2. Runs preflight (language support, isolated workspace, runner & Docker verification, security checks).
+    3. Transitions submission status to 'running' only after preflight succeeds.
+    4. Compiles once (Java/C++) and executes via CodeRunner; recovers status to 'failed' on errors.
+    5. Persists outcome in coding_results and marks submission 'completed'.
     """
     stmt = (
         select(CodingSubmission)
@@ -1666,125 +1459,97 @@ async def evaluate_submission(
     test_cases = question.test_cases if question else []
     test_cases = sorted(test_cases, key=lambda tc: tc.order_index)
 
-    # Transition submission status to running
-    submission.status = "running"
-    await db.commit()
+    # Preflight BEFORE transitioning submission status to 'running'
+    preflight = _preflight_execution_session(submission.language, submission.code)
 
-    # Pre-execution security check
-    lang = submission.language.strip().lower()
-    security_verdict = None
-    security_error = None
+    try:
+        submission.status = "running"
+        await db.commit()
 
-    if lang == "python":
-        security_verdict, security_error = validate_python_code_security(submission.code)
-    elif lang in ("javascript", "typescript"):
-        security_verdict, security_error = validate_javascript_code_security(submission.code)
+        try:
+            test_case_results: List[Dict[str, Any]] = []
+            overall_verdict = "Accepted"
+            first_error_message: Optional[str] = None
 
-    test_case_results = []
-    overall_verdict = "Accepted"
-    first_error_message = None
+            if preflight.security_verdict:
+                overall_verdict = preflight.security_verdict
+                first_error_message = preflight.security_error
+                for tc in test_cases:
+                    test_case_results.append(
+                        {
+                            "test_case_id": str(tc.id),
+                            "order_index": tc.order_index,
+                            "is_sample": tc.is_sample,
+                            "passed": False,
+                            "verdict": preflight.security_verdict,
+                            "execution_time_ms": 0.0,
+                            "actual_output": None,
+                            "expected_output": tc.expected_output if tc.is_sample else None,
+                            "input_data": tc.input_data if tc.is_sample else None,
+                            "error_message": preflight.security_error,
+                        }
+                    )
+            elif not test_cases:
+                overall_verdict = "No Test Cases"
+                first_error_message = "No test cases found for this question."
+            else:
+                session = await _compile_and_prepare_session(preflight)
+                test_case_results, overall_verdict, first_error_message = await _run_cases_with_session(
+                    session=session,
+                    cases=test_cases,
+                    time_limit_sec=time_limit_sec,
+                    include_hidden_io=False,
+                    stringify_case_ids=True,
+                )
 
-    if security_verdict:
-        overall_verdict = security_verdict
-        first_error_message = security_error
-        # Generate error results for all test cases
-        for tc in test_cases:
-            test_case_results.append(
-                {
-                    "test_case_id": str(tc.id),
-                    "order_index": tc.order_index,
-                    "is_sample": tc.is_sample,
-                    "passed": False,
-                    "verdict": security_verdict,
-                    "execution_time_ms": 0.0,
-                    "actual_output": None,
-                    "expected_output": tc.expected_output if tc.is_sample else None,
-                    "input_data": tc.input_data if tc.is_sample else None,
-                    "error_message": security_error,
-                }
-            )
-    elif not test_cases:
-        overall_verdict = "No Test Cases"
-        first_error_message = "No test cases found for this question."
-    else:
-        # Run test cases
-        for tc in test_cases:
-            run_res = await execute_test_case(
-                code=submission.code,
-                language=submission.language,
-                input_data=tc.input_data,
-                expected_output=tc.expected_output,
-                is_sample=tc.is_sample,
-                time_limit_sec=time_limit_sec,
-            )
+            total_test_cases = len(test_cases)
+            passed_test_cases = sum(1 for r in test_case_results if r["passed"])
+            score = compute_submission_score(passed_test_cases, total_test_cases, overall_verdict)
+            max_exec_time = max((r.get("execution_time_ms", 0.0) for r in test_case_results), default=0.0)
 
-            tc_result = {
-                "test_case_id": str(tc.id),
-                "order_index": tc.order_index,
-                "is_sample": tc.is_sample,
-                "passed": run_res["passed"],
-                "verdict": run_res["verdict"],
-                "execution_time_ms": run_res["execution_time_ms"],
-                "actual_output": run_res["actual_output"],
-                "expected_output": run_res["expected_output"],
-                "input_data": run_res["input_data"],
-                "error_message": run_res["error_message"],
-            }
-            test_case_results.append(tc_result)
+            if submission.result:
+                submission.result.verdict = overall_verdict
+                submission.result.score = score
+                submission.result.passed_test_cases = passed_test_cases
+                submission.result.total_test_cases = total_test_cases
+                submission.result.execution_time_ms = max_exec_time
+                submission.result.error_message = first_error_message
+                submission.result.test_case_results_json = test_case_results
+            else:
+                new_result = CodingResult(
+                    id=uuid.uuid4(),
+                    submission_id=submission.id,
+                    verdict=overall_verdict,
+                    score=score,
+                    passed_test_cases=passed_test_cases,
+                    total_test_cases=total_test_cases,
+                    execution_time_ms=max_exec_time,
+                    memory_kb=12400.0,
+                    error_message=first_error_message,
+                    test_case_results_json=test_case_results,
+                )
+                new_result.submission = submission
+                submission.result = new_result
+                db.add(new_result)
 
-            if not run_res["passed"]:
-                if not first_error_message:
-                    first_error_message = run_res["error_message"] or f"Failed on test case {tc.order_index}"
+            submission.status = "completed"
+            await db.commit()
+            await db.refresh(submission, ["question", "result"])
 
-                # Priority: Compilation Error > Output Limit Exceeded > Runtime Error > Time Limit Exceeded > Wrong Answer
-                if run_res["verdict"] == "Compilation Error":
-                    overall_verdict = "Compilation Error"
-                elif run_res["verdict"] == "Output Limit Exceeded" and overall_verdict != "Compilation Error":
-                    overall_verdict = "Output Limit Exceeded"
-                elif run_res["verdict"] == "Runtime Error" and overall_verdict not in ("Compilation Error", "Output Limit Exceeded"):
-                    overall_verdict = "Runtime Error"
-                elif run_res["verdict"] == "Time Limit Exceeded" and overall_verdict not in ("Compilation Error", "Output Limit Exceeded", "Runtime Error"):
-                    overall_verdict = "Time Limit Exceeded"
-                elif overall_verdict == "Accepted":
-                    overall_verdict = "Wrong Answer"
-
-    # Compute aggregate metrics
-    total_test_cases = len(test_cases)
-    passed_test_cases = sum(1 for r in test_case_results if r["passed"])
-    score = compute_submission_score(passed_test_cases, total_test_cases, overall_verdict)
-    max_exec_time = max((r.get("execution_time_ms", 0.0) for r in test_case_results), default=0.0)
-
-    # Persist in coding_results
-    if submission.result:
-        submission.result.verdict = overall_verdict
-        submission.result.score = score
-        submission.result.passed_test_cases = passed_test_cases
-        submission.result.total_test_cases = total_test_cases
-        submission.result.execution_time_ms = max_exec_time
-        submission.result.error_message = first_error_message
-        submission.result.test_case_results_json = test_case_results
-    else:
-        new_result = CodingResult(
-            id=uuid.uuid4(),
-            submission_id=submission.id,
-            verdict=overall_verdict,
-            score=score,
-            passed_test_cases=passed_test_cases,
-            total_test_cases=total_test_cases,
-            execution_time_ms=max_exec_time,
-            memory_kb=12400.0,  # Baseline process footprint
-            error_message=first_error_message,
-            test_case_results_json=test_case_results,
-        )
-        new_result.submission = submission
-        submission.result = new_result
-        db.add(new_result)
-
-    submission.status = "completed"
-    await db.commit()
-    await db.refresh(submission, ["question", "result"])
-
-    return format_submission_dict(submission)
+            return format_submission_dict(submission)
+        except Exception as exc:
+            await db.rollback()
+            try:
+                rec_res = await db.execute(select(CodingSubmission).where(CodingSubmission.id == submission_id))
+                rec_sub = rec_res.scalar_one_or_none()
+                if rec_sub is not None:
+                    rec_sub.status = "failed"
+                    await db.commit()
+            except Exception as rec_exc:
+                logger.warning("Failed to mark submission %s as 'failed' after error %s: %s", submission_id, exc, rec_exc)
+            raise
+    finally:
+        _cleanup_eval_root(preflight.eval_root)
 
 
 async def run_sample_code(
@@ -1796,8 +1561,11 @@ async def run_sample_code(
 ) -> Dict[str, Any]:
     """
     Interactive 'Run Code' endpoint:
-    Executes code against ONLY sample test cases without persisting a submission record.
+    Validates supported language first, resolves runner via preflight, compiles once
+    if required, and executes ONLY against sample test cases without DB persistence.
     """
+    validate_supported_language(language)
+
     if isinstance(question_id, str):
         try:
             q_uuid = uuid.UUID(question_id)
@@ -1834,89 +1602,51 @@ async def run_sample_code(
             "test_cases": [],
         }
 
-    lang = language.strip().lower()
-    security_verdict = None
-    security_error = None
+    preflight = _preflight_execution_session(language, code)
+    try:
+        if preflight.security_verdict:
+            return {
+                "verdict": preflight.security_verdict,
+                "passed_test_cases": 0,
+                "total_test_cases": len(sample_cases),
+                "execution_time_ms": 0.0,
+                "error_message": preflight.security_error,
+                "test_cases": [
+                    {
+                        "test_case_id": tc.id,
+                        "order_index": tc.order_index,
+                        "is_sample": True,
+                        "passed": False,
+                        "verdict": preflight.security_verdict,
+                        "execution_time_ms": 0.0,
+                        "actual_output": None,
+                        "expected_output": tc.expected_output,
+                        "input_data": tc.input_data,
+                        "error_message": preflight.security_error,
+                    }
+                    for tc in sample_cases
+                ],
+            }
 
-    if lang == "python":
-        security_verdict, security_error = validate_python_code_security(code)
-    elif lang in ("javascript", "typescript"):
-        security_verdict, security_error = validate_javascript_code_security(code)
-
-    if security_verdict:
-        return {
-            "verdict": security_verdict,
-            "passed_test_cases": 0,
-            "total_test_cases": len(sample_cases),
-            "execution_time_ms": 0.0,
-            "error_message": security_error,
-            "test_cases": [
-                {
-                    "test_case_id": tc.id,
-                    "order_index": tc.order_index,
-                    "is_sample": True,
-                    "passed": False,
-                    "verdict": security_verdict,
-                    "execution_time_ms": 0.0,
-                    "actual_output": None,
-                    "expected_output": tc.expected_output,
-                    "input_data": tc.input_data,
-                    "error_message": security_error,
-                }
-                for tc in sample_cases
-            ],
-        }
-
-    overall_verdict = "Accepted"
-    first_error = None
-    results = []
-
-    for tc in sample_cases:
-        run_res = await execute_test_case(
-            code=code,
-            language=language,
-            input_data=tc.input_data,
-            expected_output=tc.expected_output,
-            is_sample=True,
+        session = await _compile_and_prepare_session(preflight)
+        results, overall_verdict, first_error = await _run_cases_with_session(
+            session=session,
+            cases=sample_cases,
             time_limit_sec=time_limit_sec,
+            include_hidden_io=True,
+            stringify_case_ids=False,
         )
 
-        tc_item = {
-            "test_case_id": tc.id,
-            "order_index": tc.order_index,
-            "is_sample": True,
-            "passed": run_res["passed"],
-            "verdict": run_res["verdict"],
-            "execution_time_ms": run_res["execution_time_ms"],
-            "actual_output": run_res["actual_output"],
-            "expected_output": run_res["expected_output"],
-            "input_data": run_res["input_data"],
-            "error_message": run_res["error_message"],
+        passed_count = sum(1 for r in results if r["passed"])
+        max_time = max((r["execution_time_ms"] for r in results), default=0.0)
+
+        return {
+            "verdict": overall_verdict,
+            "passed_test_cases": passed_count,
+            "total_test_cases": len(sample_cases),
+            "execution_time_ms": max_time,
+            "error_message": first_error,
+            "test_cases": results,
         }
-        results.append(tc_item)
-
-        if not run_res["passed"]:
-            if not first_error:
-                first_error = run_res["error_message"]
-            if run_res["verdict"] == "Compilation Error":
-                overall_verdict = "Compilation Error"
-            elif run_res["verdict"] == "Output Limit Exceeded" and overall_verdict != "Compilation Error":
-                overall_verdict = "Output Limit Exceeded"
-            elif run_res["verdict"] == "Runtime Error" and overall_verdict not in ("Compilation Error", "Output Limit Exceeded"):
-                overall_verdict = "Runtime Error"
-            elif run_res["verdict"] == "Time Limit Exceeded" and overall_verdict not in ("Compilation Error", "Output Limit Exceeded", "Runtime Error"):
-                overall_verdict = "Time Limit Exceeded"
-            elif overall_verdict == "Accepted":
-                overall_verdict = "Wrong Answer"
-
-    passed_count = sum(1 for r in results if r["passed"])
-    max_time = max((r["execution_time_ms"] for r in results), default=0.0)
-
-    return {
-        "verdict": overall_verdict,
-        "passed_test_cases": passed_count,
-        "total_test_cases": len(sample_cases),
-        "execution_time_ms": max_time,
-        "error_message": first_error,
-        "test_cases": results,
-    }
+    finally:
+        _cleanup_eval_root(preflight.eval_root)

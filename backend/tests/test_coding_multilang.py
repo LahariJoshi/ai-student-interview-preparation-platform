@@ -192,3 +192,102 @@ for (let i = 0; i < 1000; i++) {
     )
     assert result["passed"] is False
     assert result["verdict"] == "Output Limit Exceeded"
+
+
+@pytest.mark.asyncio
+async def test_typescript_enum_and_parameter_properties_success():
+    """Verify `--experimental-transform-types` supports TypeScript enums and parameter properties."""
+    code = """
+enum Op {
+    Add = 1,
+}
+
+class Adder {
+    constructor(public readonly offset: number) {}
+    compute(a: number, b: number): number {
+        return a + b + this.offset;
+    }
+}
+
+function solve(a: number, b: number): number {
+    const adder = new Adder(Op.Add);
+    return adder.compute(a, b);
+}
+"""
+    result = await execute_test_case(
+        code=code,
+        language="typescript",
+        input_data="10\n20",
+        expected_output="31",
+        is_sample=True,
+    )
+    assert result["passed"] is True
+    assert result["verdict"] == "Passed"
+    assert result["actual_output"] == "31"
+
+
+@pytest.mark.asyncio
+async def test_typescript_tsx_jsx_rejected_cleanly():
+    """Verify unsupported TSX/JSX syntax yields a clear Compilation Error."""
+    code = """
+const view = <div className="box">Hello</div>;
+console.log(view);
+"""
+    result = await execute_test_case(
+        code=code,
+        language="typescript",
+        input_data="",
+        expected_output="Hello",
+        is_sample=True,
+    )
+    assert result["passed"] is False
+    assert result["verdict"] == "Compilation Error"
+    assert "tsx" in result["error_message"].lower() or "syntax" in result["error_message"].lower()
+
+
+@pytest.mark.asyncio
+async def test_cpp_runtime_execution_in_sandbox():
+    """Verify C++ compilation + execution succeeds inside the Docker sandbox (using solution.out)."""
+    code = """
+#include <iostream>
+int main() {
+    int a, b;
+    if (std::cin >> a >> b) {
+        std::cout << (a + b) << std::endl;
+    }
+    return 0;
+}
+"""
+    result = await execute_test_case(
+        code=code,
+        language="cpp",
+        input_data="19 23",
+        expected_output="42",
+        is_sample=True,
+        time_limit_sec=3.0,
+    )
+    assert result["passed"] is True
+    assert result["verdict"] == "Passed"
+    assert result["actual_output"] == "42"
+
+
+@pytest.mark.asyncio
+async def test_typescript_runtime_exception_containing_tsx_classified_as_runtime_error():
+    """Runtime exceptions whose message mentions `tsx` or `jsx` must remain Runtime Error, not Compilation Error."""
+    code = """
+class Solution {
+    solve(x: number): number {
+        throw new Error("Failed loading tsx/jsx config at runtime");
+    }
+}
+"""
+    result = await execute_test_case(
+        code=code,
+        language="typescript",
+        input_data="1",
+        expected_output="1",
+        is_sample=True,
+    )
+    assert result["passed"] is False
+    assert result["verdict"] == "Runtime Error"
+    assert "Failed loading tsx/jsx config" in result["error_message"]

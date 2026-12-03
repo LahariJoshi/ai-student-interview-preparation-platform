@@ -47,6 +47,7 @@ import app.modules.coding.services.test_case_service as tc_service
 import app.modules.coding.services.submission_service as sub_service
 import app.modules.coding.services.evaluation_service as eval_service
 import app.modules.coding.services.performance_service as perf_service
+from app.modules.coding.services.execution_policy import ExecutionPolicyError
 from app.modules.coding.services.question_service import (
     create_question,
     get_questions,
@@ -451,6 +452,11 @@ async def delete_existing_test_case(
 # CODING SUBMISSIONS
 # ============================================================================
 
+def _translate_execution_policy_error(exc: ExecutionPolicyError) -> HTTPException:
+    """Translate ExecutionPolicyError / SandboxUnavailableError into its HTTP response."""
+    return HTTPException(status_code=exc.status_code, detail=exc.detail)
+
+
 @router.post(
     "/submissions",
     response_model=SubmissionOut,
@@ -467,18 +473,21 @@ async def submit_code(
     Validates question existence, user authentication, language, and non-empty code.
     Persists submission in 'pending' status. If evaluate is True, executes code sandbox.
     """
-    sub_dict = await sub_service.create_submission(
-        db=db,
-        user_id=current_user.id,
-        data=payload,
-    )
-    if evaluate:
-        return await eval_service.evaluate_submission(
+    try:
+        sub_dict = await sub_service.create_submission(
             db=db,
-            submission_id=sub_dict["id"],
             user_id=current_user.id,
+            data=payload,
         )
-    return sub_dict
+        if evaluate:
+            return await eval_service.evaluate_submission(
+                db=db,
+                submission_id=sub_dict["id"],
+                user_id=current_user.id,
+            )
+        return sub_dict
+    except ExecutionPolicyError as exc:
+        raise _translate_execution_policy_error(exc) from exc
 
 
 @router.get(
@@ -623,11 +632,14 @@ async def evaluate_existing_submission(
     and returns full evaluation results with hidden test case I/O redacted.
     Enforces user isolation (students can only evaluate their own submissions).
     """
-    return await eval_service.evaluate_submission(
-        db=db,
-        submission_id=submission_id,
-        user_id=current_user.id,
-    )
+    try:
+        return await eval_service.evaluate_submission(
+            db=db,
+            submission_id=submission_id,
+            user_id=current_user.id,
+        )
+    except ExecutionPolicyError as exc:
+        raise _translate_execution_policy_error(exc) from exc
 
 
 @router.post(
@@ -648,12 +660,15 @@ async def run_code(
             status_code=http_status.HTTP_400_BAD_REQUEST,
             detail="question_id is required in request payload.",
         )
-    return await eval_service.run_sample_code(
-        db=db,
-        question_id=payload.question_id,
-        language=payload.language,
-        code=payload.code,
-    )
+    try:
+        return await eval_service.run_sample_code(
+            db=db,
+            question_id=payload.question_id,
+            language=payload.language,
+            code=payload.code,
+        )
+    except ExecutionPolicyError as exc:
+        raise _translate_execution_policy_error(exc) from exc
 
 
 @router.post(
@@ -671,12 +686,15 @@ async def run_code_sample(
     Executes student code in an isolated sandbox against ONLY sample test cases.
     Does NOT persist submission or result in database.
     """
-    return await eval_service.run_sample_code(
-        db=db,
-        question_id=question_id,
-        language=payload.language,
-        code=payload.code,
-    )
+    try:
+        return await eval_service.run_sample_code(
+            db=db,
+            question_id=question_id,
+            language=payload.language,
+            code=payload.code,
+        )
+    except ExecutionPolicyError as exc:
+        raise _translate_execution_policy_error(exc) from exc
 
 
 # ============================================================================
