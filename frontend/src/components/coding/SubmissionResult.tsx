@@ -69,11 +69,21 @@ export default function SubmissionResult({
 
   const executionTime = submission?.result?.execution_time_ms ?? runResult?.execution_time_ms;
   const memoryKb = submission?.result?.memory_kb;
-  const errorMessage = submission?.result?.error_message || runResult?.error_message;
-
   const testCases: TestCaseRunResult[] = (submission?.result?.test_case_results as TestCaseRunResult[]) ||
     runResult?.test_cases ||
     [];
+
+  const rawErrorMessage = submission?.result?.error_message || runResult?.error_message;
+  const matchesSampleError =
+    !!rawErrorMessage &&
+    testCases.some((tc) => tc.is_sample && tc.error_message === rawErrorMessage);
+  const matchesHiddenError =
+    !!rawErrorMessage &&
+    !matchesSampleError &&
+    testCases.some((tc) => !tc.is_sample && !!tc.error_message && tc.error_message === rawErrorMessage);
+  const errorMessage = matchesHiddenError
+    ? "Runtime error occurred on a protected assessment test case."
+    : rawErrorMessage;
 
   const isAccepted = verdict.toLowerCase().includes("accepted") || (passedCases === totalCases && totalCases > 0);
   const isTimeLimit = verdict.toLowerCase().includes("time");
@@ -116,6 +126,8 @@ export default function SubmissionResult({
   };
 
   const activeTestCase = testCases[selectedCaseIdx];
+  const hasCaseStatus = (tc: TestCaseRunResult) =>
+    tc.is_sample || (tc.passed !== null && tc.passed !== undefined) || Boolean(tc.verdict);
 
   return (
     <div className="bg-white rounded-2xl shadow-card border border-[#E5E9EF] overflow-hidden space-y-4 p-5 sm:p-6">
@@ -206,11 +218,13 @@ export default function SubmissionResult({
 
           <div className="flex flex-wrap gap-2">
             {testCases.map((tc, idx) => {
-              const isPassed = tc.passed;
+              const hasVisibleStatus = hasCaseStatus(tc);
+              const isPassed = tc.passed === true;
               const isSelected = selectedCaseIdx === idx;
+              const itemKey = tc.is_sample && tc.test_case_id ? tc.test_case_id : `case-${idx}`;
               return (
                 <button
-                  key={tc.test_case_id || idx}
+                  key={itemKey}
                   onClick={() => setSelectedCaseIdx(idx)}
                   className={`px-3 py-1.5 rounded-lg text-xs font-bold flex items-center gap-1.5 transition border ${
                     isSelected
@@ -218,13 +232,17 @@ export default function SubmissionResult({
                       : "bg-[#F8F9FA] text-[#8993A0] border-[#E5E9EF] hover:text-[#202B38]"
                   }`}
                 >
-                  {isPassed ? (
-                    <CheckCircle2 className={`w-3.5 h-3.5 ${isSelected ? "text-emerald-300" : "text-emerald-600"}`} />
+                  {hasVisibleStatus ? (
+                    isPassed ? (
+                      <CheckCircle2 className={`w-3.5 h-3.5 ${isSelected ? "text-emerald-300" : "text-emerald-600"}`} />
+                    ) : (
+                      <XCircle className={`w-3.5 h-3.5 ${isSelected ? "text-red-300" : "text-red-500"}`} />
+                    )
                   ) : (
-                    <XCircle className={`w-3.5 h-3.5 ${isSelected ? "text-red-300" : "text-red-500"}`} />
+                    <Lock className={`w-3.5 h-3.5 ${isSelected ? "text-white/80" : "text-[#8993A0]"}`} />
                   )}
                   <span>Case {idx + 1}</span>
-                  {!tc.is_sample && (
+                  {!tc.is_sample && hasVisibleStatus && (
                     <Lock className="w-2.5 h-2.5 opacity-60" />
                   )}
                 </button>
@@ -232,61 +250,74 @@ export default function SubmissionResult({
             })}
           </div>
 
-          {activeTestCase && (
-            <div className="p-4 bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl space-y-3 text-xs font-mono">
-              <div className="flex items-center justify-between text-[#8993A0] pb-2 border-b border-[#E5E9EF]">
-                <span className="font-bold text-[#202B38] font-sans">
-                  Case #{selectedCaseIdx + 1} {activeTestCase.is_sample ? "(Sample Case)" : "(Hidden Test Case)"}
-                </span>
-                <span className={activeTestCase.passed ? "text-emerald-700 font-bold" : "text-red-600 font-bold"}>
-                  {activeTestCase.verdict || (activeTestCase.passed ? "Passed" : "Failed")}
-                </span>
+          {activeTestCase && (() => {
+            const hasHiddenStatus = hasCaseStatus(activeTestCase);
+            return (
+              <div className="p-4 bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl space-y-3 text-xs font-mono">
+                <div className="flex items-center justify-between text-[#8993A0] pb-2 border-b border-[#E5E9EF]">
+                  <span className="font-bold text-[#202B38] font-sans">
+                    Case #{selectedCaseIdx + 1} {activeTestCase.is_sample ? "(Sample Case)" : "(Hidden Test Case)"}
+                  </span>
+                  {hasHiddenStatus ? (
+                    <span className={activeTestCase.passed ? "text-emerald-700 font-bold" : "text-red-600 font-bold"}>
+                      {activeTestCase.verdict || (activeTestCase.passed ? "Passed" : "Failed")}
+                    </span>
+                  ) : (
+                    <span className="text-[#8993A0] font-semibold font-sans">Status hidden</span>
+                  )}
+                </div>
+
+                {activeTestCase.is_sample ? (
+                  <div className="space-y-2">
+                    <div>
+                      <span className="text-[#8993A0] block mb-1 font-sans text-[11px]">Input:</span>
+                      <pre className="p-2 bg-white rounded-lg border border-[#E5E9EF] text-[#202B38] overflow-x-auto whitespace-pre-wrap">
+                        {activeTestCase.input_data || "—"}
+                      </pre>
+                    </div>
+
+                    <div>
+                      <span className="text-[#8993A0] block mb-1 font-sans text-[11px]">Expected:</span>
+                      <pre className="p-2 bg-white rounded-lg border border-emerald-200 text-emerald-700 overflow-x-auto whitespace-pre-wrap font-bold">
+                        {activeTestCase.expected_output || "—"}
+                      </pre>
+                    </div>
+
+                    <div>
+                      <span className="text-[#8993A0] block mb-1 font-sans text-[11px]">Your Output:</span>
+                      <pre className={`p-2 bg-white rounded-lg border overflow-x-auto whitespace-pre-wrap ${
+                        activeTestCase.passed ? "border-emerald-200 text-emerald-700" : "border-red-200 text-red-600"
+                      }`}>
+                        {activeTestCase.actual_output || (activeTestCase.error_message ? `Error: ${activeTestCase.error_message}` : "—")}
+                      </pre>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="p-4 rounded-xl bg-white border border-[#E5E9EF] space-y-2 text-center text-[#8993A0]">
+                    <div className="flex items-center justify-center gap-1.5 text-[#F5A623] font-sans font-bold text-xs">
+                      <Lock className="w-4 h-4" />
+                      <span>Protected Assessment Test Case</span>
+                    </div>
+                    <p className="text-[11px] font-sans max-w-sm mx-auto">
+                      Hidden assessment test cases verify edge conditions and algorithmic scalability.
+                    </p>
+                    <div className="pt-1 text-xs font-sans">
+                      {hasHiddenStatus ? (
+                        <>
+                          Result:{" "}
+                          <strong className={activeTestCase.passed ? "text-emerald-700" : "text-red-600"}>
+                            {activeTestCase.verdict || (activeTestCase.passed ? "Passed" : "Failed")}
+                          </strong>
+                        </>
+                      ) : (
+                        <span>Result: <strong>Status hidden</strong></span>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
-
-              {activeTestCase.is_sample ? (
-                <div className="space-y-2">
-                  <div>
-                    <span className="text-[#8993A0] block mb-1 font-sans text-[11px]">Input:</span>
-                    <pre className="p-2 bg-white rounded-lg border border-[#E5E9EF] text-[#202B38] overflow-x-auto whitespace-pre-wrap">
-                      {activeTestCase.input_data || "—"}
-                    </pre>
-                  </div>
-
-                  <div>
-                    <span className="text-[#8993A0] block mb-1 font-sans text-[11px]">Expected:</span>
-                    <pre className="p-2 bg-white rounded-lg border border-emerald-200 text-emerald-700 overflow-x-auto whitespace-pre-wrap font-bold">
-                      {activeTestCase.expected_output || "—"}
-                    </pre>
-                  </div>
-
-                  <div>
-                    <span className="text-[#8993A0] block mb-1 font-sans text-[11px]">Your Output:</span>
-                    <pre className={`p-2 bg-white rounded-lg border overflow-x-auto whitespace-pre-wrap ${
-                      activeTestCase.passed ? "border-emerald-200 text-emerald-700" : "border-red-200 text-red-600"
-                    }`}>
-                      {activeTestCase.actual_output || (activeTestCase.error_message ? `Error: ${activeTestCase.error_message}` : "—")}
-                    </pre>
-                  </div>
-                </div>
-              ) : (
-                <div className="p-4 rounded-xl bg-white border border-[#E5E9EF] space-y-2 text-center text-[#8993A0]">
-                  <div className="flex items-center justify-center gap-1.5 text-[#F5A623] font-sans font-bold text-xs">
-                    <Lock className="w-4 h-4" />
-                    <span>Protected Assessment Test Case</span>
-                  </div>
-                  <p className="text-[11px] font-sans max-w-sm mx-auto">
-                    Hidden assessment test cases verify edge conditions and algorithmic scalability.
-                  </p>
-                  <div className="pt-1 text-xs">
-                    Result:{" "}
-                    <strong className={activeTestCase.passed ? "text-emerald-700" : "text-red-600"}>
-                      {activeTestCase.passed ? "Passed ✓" : "Failed ✗"}
-                    </strong>
-                  </div>
-                </div>
-              )}
-            </div>
-          )}
+            );
+          })()}
         </div>
       )}
     </div>

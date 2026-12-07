@@ -5,6 +5,7 @@ from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status
 
+from app.core.config import settings
 from app.db.models.coding import (
     CodingQuestion,
     CodingSubmission,
@@ -17,6 +18,182 @@ from app.modules.coding.schemas import (
 from app.modules.coding.services.execution_policy import validate_supported_language
 
 
+HIDDEN_RUNTIME_ERROR_MESSAGE = "Runtime error occurred on a protected assessment test case."
+HIDDEN_COMPILATION_ERROR_MESSAGE = "Compilation error occurred on a protected assessment test case."
+HIDDEN_GENERIC_FAILURE_MESSAGE = "One or more protected assessment test cases failed."
+
+_SAFE_HIDDEN_VERDICTS = frozenset({
+    "Accepted",
+    "Passed",
+    "Wrong Answer",
+    "Runtime Error",
+    "Compilation Error",
+    "Time Limit Exceeded",
+    "Output Limit Exceeded",
+    "Memory Limit Exceeded",
+})
+
+
+def _coerce_optional_uuid_str(value: Any) -> Optional[str]:
+    """Return canonical UUID string if valid, else None."""
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return str(uuid.UUID(str(value)))
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def _is_known_safe_static_error(msg: str) -> bool:
+    """Return True only for static, input-independent evaluator diagnostics."""
+    return (
+        msg in (
+            HIDDEN_RUNTIME_ERROR_MESSAGE,
+            HIDDEN_COMPILATION_ERROR_MESSAGE,
+            HIDDEN_GENERIC_FAILURE_MESSAGE,
+            "Memory limit exceeded (OOM killed).",
+            "Output does not match expected output.",
+            "No test cases found for this question.",
+            "Compilation timed out.",
+            "C++ compilation timed out.",
+        )
+        or msg.startswith("Time limit exceeded")
+        or msg.startswith("Output limit exceeded")
+        or msg.startswith("Security policy violation:")
+    )
+
+
+def _make_hidden_case_stub(
+    *,
+    allow_status: bool,
+    raw_passed: Any = None,
+    raw_verdict: Any = None,
+) -> Dict[str, Any]:
+    """Construct a redacted hidden/unknown test-case entry matching TestCaseRunResultOut."""
+    passed_val = raw_passed if (allow_status and isinstance(raw_passed, bool)) else None
+    verdict_val = (
+        raw_verdict
+        if (allow_status and isinstance(raw_verdict, str) and raw_verdict in _SAFE_HIDDEN_VERDICTS)
+        else None
+    )
+    return {
+        "test_case_id": None,
+        "order_index": None,
+        "is_sample": False,
+        "passed": passed_val,
+        "verdict": verdict_val,
+        "execution_time_ms": None,
+        "actual_output": None,
+        "expected_output": None,
+        "input_data": None,
+        "error_message": None,
+    }
+
+
+def sanitize_test_case_results(
+    raw_results: Any,
+    *,
+    expose_hidden_status: Optional[bool] = None,
+) -> Optional[List[Dict[str, Any]]]:
+    """
+    Fail-closed allowlist serializer for CodingResult.test_case_results_json.
+
+    - Treats raw JSON as untrusted data; drops unknown keys.
+    - Only entries with `is_sample is True` retain sample diagnostics.
+    - Malformed entries or entries with `is_sample != True` are treated as hidden,
+      with all I/O, runtime errors, database UUIDs, ordering, and timings redacted.
+    - Enforces `settings.should_expose_hidden_test_status()` for hidden pass/verdict status.
+    """
+    if raw_results is None:
+        return None
+    if not isinstance(raw_results, list):
+        return []
+
+    allow_status = (
+        settings.should_expose_hidden_test_status()
+        if expose_hidden_status is None
+        else bool(expose_hidden_status)
+    )
+
+    sanitized: List[Dict[str, Any]] = []
+    for entry in raw_results:
+        if not isinstance(entry, dict):
+            sanitized.append(_make_hidden_case_stub(allow_status=False))
+            continue
+
+        if entry.get("is_sample") is True:
+            raw_order = entry.get("order_index")
+            order_index = raw_order if (isinstance(raw_order, int) and not isinstance(raw_order, bool)) else None
+            raw_exec = entry.get("execution_time_ms")
+            exec_ms = (
+                float(raw_exec)
+                if (isinstance(raw_exec, (int, float)) and not isinstance(raw_exec, bool))
+                else None
+            )
+            passed_val = entry.get("passed") if isinstance(entry.get("passed"), bool) else None
+            verdict_val = entry.get("verdict") if isinstance(entry.get("verdict"), str) else None
+            sanitized.append(
+                {
+                    "test_case_id": _coerce_optional_uuid_str(entry.get("test_case_id")),
+                    "order_index": order_index,
+                    "is_sample": True,
+                    "passed": passed_val,
+                    "verdict": verdict_val,
+                    "execution_time_ms": exec_ms,
+                    "actual_output": entry.get("actual_output") if isinstance(entry.get("actual_output"), str) else None,
+                    "expected_output": entry.get("expected_output") if isinstance(entry.get("expected_output"), str) else None,
+                    "input_data": entry.get("input_data") if isinstance(entry.get("input_data"), str) else None,
+                    "error_message": entry.get("error_message") if isinstance(entry.get("error_message"), str) else None,
+                }
+            )
+        else:
+            sanitized.append(
+                _make_hidden_case_stub(
+                    allow_status=allow_status,
+                    raw_passed=entry.get("passed"),
+                    raw_verdict=entry.get("verdict"),
+                )
+            )
+
+    return sanitized
+
+
+def sanitize_top_level_error_message(
+    error_message: Any,
+    overall_verdict: Optional[str],
+    raw_results: Any,
+) -> Optional[str]:
+    """
+    Fail-closed sanitizer for top-level CodingResult.error_message.
+
+    Preserves known safe static evaluator messages or diagnostics corroborated by
+    a failing visible sample test case (`is_sample is True`). Otherwise replaces
+    potentially leaked hidden stderr with a generic verdict-appropriate message.
+    """
+    if error_message is None or not isinstance(error_message, str) or not error_message.strip():
+        return None
+
+    if _is_known_safe_static_error(error_message):
+        return error_message
+
+    if isinstance(raw_results, list):
+        for entry in raw_results:
+            if (
+                isinstance(entry, dict)
+                and entry.get("is_sample") is True
+                and entry.get("passed") is False
+                and isinstance(entry.get("error_message"), str)
+                and entry.get("error_message") == error_message
+            ):
+                return error_message
+
+    if overall_verdict == "Compilation Error":
+        return HIDDEN_COMPILATION_ERROR_MESSAGE
+    if overall_verdict == "Runtime Error":
+        return HIDDEN_RUNTIME_ERROR_MESSAGE
+    return HIDDEN_GENERIC_FAILURE_MESSAGE
+
+
 def format_submission_dict(submission: CodingSubmission) -> Dict[str, Any]:
     """Helper to convert a CodingSubmission model to an API-friendly dictionary."""
     question = submission.question
@@ -24,6 +201,7 @@ def format_submission_dict(submission: CodingSubmission) -> Dict[str, Any]:
 
     result_data = None
     if result:
+        raw_tc_results = result.test_case_results_json
         result_data = {
             "id": result.id,
             "verdict": result.verdict,
@@ -32,8 +210,12 @@ def format_submission_dict(submission: CodingSubmission) -> Dict[str, Any]:
             "total_test_cases": result.total_test_cases,
             "execution_time_ms": result.execution_time_ms,
             "memory_kb": result.memory_kb,
-            "error_message": result.error_message,
-            "test_case_results": result.test_case_results_json,
+            "error_message": sanitize_top_level_error_message(
+                result.error_message,
+                result.verdict,
+                raw_tc_results,
+            ),
+            "test_case_results": sanitize_test_case_results(raw_tc_results),
         }
 
     return {

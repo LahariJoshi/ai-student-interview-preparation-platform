@@ -37,7 +37,11 @@ from app.modules.coding.services.sandbox_runner import (
     get_code_runner,
 )
 from app.modules.coding.services.test_case_service import normalize_io_text
-from app.modules.coding.services.submission_service import format_submission_dict
+from app.modules.coding.services.submission_service import (
+    HIDDEN_COMPILATION_ERROR_MESSAGE,
+    HIDDEN_RUNTIME_ERROR_MESSAGE,
+    format_submission_dict,
+)
 from app.modules.coding.services.performance_service import compute_submission_score
 
 logger = logging.getLogger(__name__)
@@ -768,18 +772,25 @@ async def _execute_prepared_test_case(
     if res.returncode != 0:
         if lang == "python":
             verdict = "Runtime Error"
-            err_msg = sanitize_traceback(res.stderr) or "Runtime error occurred during execution."
+            sample_err_msg = sanitize_traceback(res.stderr) or "Runtime error occurred during execution."
         elif lang == "javascript":
             verdict = "Compilation Error" if "SyntaxError" in res.stderr else "Runtime Error"
-            err_msg = res.stderr.strip() or "JavaScript execution error."
+            sample_err_msg = res.stderr.strip() or "JavaScript execution error."
         elif lang == "typescript":
-            verdict, err_msg = _classify_typescript_failure(res.stderr)
+            verdict, sample_err_msg = _classify_typescript_failure(res.stderr)
         elif lang == "java":
             verdict = "Runtime Error"
-            err_msg = res.stderr.strip() or "Java runtime error."
+            sample_err_msg = res.stderr.strip() or "Java runtime error."
         else:
             verdict = "Runtime Error"
-            err_msg = res.stderr.strip() or "C++ runtime error."
+            sample_err_msg = res.stderr.strip() or "C++ runtime error."
+
+        if is_sample:
+            err_msg = sample_err_msg
+        elif verdict == "Compilation Error":
+            err_msg = HIDDEN_COMPILATION_ERROR_MESSAGE
+        else:
+            err_msg = HIDDEN_RUNTIME_ERROR_MESSAGE
 
         return _make_error_case_result(
             verdict=verdict,

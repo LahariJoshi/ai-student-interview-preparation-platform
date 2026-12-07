@@ -90,11 +90,11 @@ export interface SubmissionCreateRequest {
 }
 
 export interface TestCaseRunResult {
-  test_case_id: string;
-  order_index: number;
+  test_case_id?: string | null;
+  order_index?: number | null;
   is_sample: boolean;
-  passed: boolean;
-  verdict: string;
+  passed?: boolean | null;
+  verdict?: string | null;
   execution_time_ms?: number | null;
   actual_output?: string | null;
   expected_output?: string | null;

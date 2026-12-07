@@ -1,3 +1,4 @@
+import json
 import uuid
 from pathlib import Path
 from typing import List
@@ -132,17 +133,26 @@ async def test_evaluate_submission_accepted_python(
     assert len(tc_results) == 3
 
     for tc in tc_results:
-        assert tc["passed"] is True
-        assert tc["verdict"] == "Passed"
         if tc["is_sample"]:
+            assert tc["passed"] is True
+            assert tc["verdict"] == "Passed"
+            assert tc["test_case_id"] is not None
+            assert tc["order_index"] is not None
+            assert tc["execution_time_ms"] is not None
             assert tc["input_data"] is not None
             assert tc["expected_output"] is not None
             assert tc["actual_output"] is not None
         else:
-            # Privacy & anti-cheat: hidden test case input/output must be None
+            # Step 3.3: hidden test case I/O, metadata, and status redacted when policy disabled
+            assert tc["test_case_id"] is None
+            assert tc["order_index"] is None
+            assert tc["execution_time_ms"] is None
+            assert tc["passed"] is None
+            assert tc["verdict"] is None
             assert tc["input_data"] is None
             assert tc["expected_output"] is None
             assert tc["actual_output"] is None
+            assert tc["error_message"] is None
 
 
 async def test_evaluate_submission_wrong_answer(
@@ -838,10 +848,15 @@ async def test_step32_compile_once_and_mount_separation_for_java_and_cpp(
         assert sub_data["result"]["passed_test_cases"] == 3
         assert sub_data["result"]["total_test_cases"] == 3
         hidden_tc = next(tc for tc in sub_data["result"]["test_case_results"] if not tc["is_sample"])
-        assert hidden_tc["passed"] is True
+        assert hidden_tc["test_case_id"] is None
+        assert hidden_tc["order_index"] is None
+        assert hidden_tc["execution_time_ms"] is None
+        assert hidden_tc["passed"] is None
+        assert hidden_tc["verdict"] is None
         assert hidden_tc["input_data"] is None
         assert hidden_tc["expected_output"] is None
         assert hidden_tc["actual_output"] is None
+        assert hidden_tc["error_message"] is None
 
     compile_reqs = [r for r in captured_requests if r.stage == "compile"]
     exec_reqs = [r for r in captured_requests if r.stage == "execute"]
@@ -1003,3 +1018,241 @@ async def test_step32_configurable_output_limit_honored_by_python_and_js_harness
     )
     assert js_under["verdict"] == "Passed"
     assert js_under["passed"] is True
+
+
+async def test_step33_runtime_stderr_reflection_redacted(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+):
+    """Step 3.3: Hidden-test runtime exceptions and stderr reflections never leak in evaluate or GET responses."""
+    q = CodingQuestion(
+        id=uuid.uuid4(),
+        title="Stderr Reflection Q",
+        slug="stderr-reflection-q",
+        description="Reverse string.",
+        difficulty="Easy",
+        topic="Strings",
+        starter_code={"python": "pass"},
+    )
+    db_session.add(q)
+    await db_session.flush()
+
+    tc_sample = CodingTestCase(
+        id=uuid.uuid4(),
+        question_id=q.id,
+        input_data="hello",
+        expected_output="olleh",
+        is_sample=True,
+        order_index=0,
+    )
+    tc_hidden = CodingTestCase(
+        id=uuid.uuid4(),
+        question_id=q.id,
+        input_data="SECRET_HIDDEN_MARKER_991",
+        expected_output="199_REKRAM_NEDDIH_TERCES",
+        is_sample=False,
+        order_index=1,
+    )
+    db_session.add_all([tc_sample, tc_hidden])
+    await db_session.commit()
+
+    cookies = await register_student(async_client, "stderr_probe@example.com")
+
+    # 1. Sample passes, hidden raises ValueError containing stdin -> secret marker MUST NOT leak
+    leak_py_code = (
+        "import sys\n"
+        "s = sys.stdin.read().strip()\n"
+        "if s == 'hello':\n"
+        "    print('olleh')\n"
+        "else:\n"
+        "    raise ValueError(f'LEAK:{s}')\n"
+    )
+    eval_res = await async_client.post(
+        "/api/v1/coding/submissions?evaluate=true",
+        json={"question_id": str(q.id), "language": "python", "code": leak_py_code},
+        cookies=cookies,
+    )
+    assert eval_res.status_code == 201
+    eval_data = eval_res.json()
+    sub_id = eval_data["id"]
+
+    assert eval_data["result"]["verdict"] == "Runtime Error"
+    assert eval_data["result"]["passed_test_cases"] == 1
+    assert eval_data["result"]["total_test_cases"] == 2
+    assert "SECRET_HIDDEN_MARKER_991" not in eval_res.text
+    assert "LEAK:" not in json.dumps(eval_data["result"])
+    assert "protected assessment test case" in (eval_data["result"]["error_message"] or "").lower()
+
+    sample_tc = next(tc for tc in eval_data["result"]["test_case_results"] if tc["is_sample"])
+    assert sample_tc["passed"] is True
+    assert sample_tc["actual_output"] == "olleh"
+    assert sample_tc["input_data"] == "hello"
+
+    hidden_tc = next(tc for tc in eval_data["result"]["test_case_results"] if not tc["is_sample"])
+    assert hidden_tc["error_message"] is None
+    assert hidden_tc["input_data"] is None
+    assert hidden_tc["expected_output"] is None
+    assert hidden_tc["actual_output"] is None
+    assert hidden_tc["test_case_id"] is None
+    assert hidden_tc["order_index"] is None
+    assert hidden_tc["execution_time_ms"] is None
+    assert hidden_tc["passed"] is None
+    assert hidden_tc["verdict"] is None
+
+    # Confirm GET /submissions/{id} is equally redacted
+    get_res = await async_client.get(f"/api/v1/coding/submissions/{sub_id}", cookies=cookies)
+    assert get_res.status_code == 200
+    assert "SECRET_HIDDEN_MARKER_991" not in get_res.text
+    assert "LEAK:" not in json.dumps(get_res.json()["result"])
+
+    # 2. Sample case fails with legitimate error while hidden also fails -> sample diagnostic preserved
+    sample_fail_code = (
+        "import sys\n"
+        "s = sys.stdin.read().strip()\n"
+        "if s == 'hello':\n"
+        "    raise KeyError('SAMPLE_VISIBLE_KEY_ERR')\n"
+        "raise ValueError(f'HIDDEN_ONLY_{s}')\n"
+    )
+    res_sample_err = await async_client.post(
+        "/api/v1/coding/submissions?evaluate=true",
+        json={"question_id": str(q.id), "language": "python", "code": sample_fail_code},
+        cookies=cookies,
+    )
+    assert res_sample_err.status_code == 201
+    sample_err_data = res_sample_err.json()
+    assert "SAMPLE_VISIBLE_KEY_ERR" in (sample_err_data["result"]["error_message"] or "")
+    assert "SECRET_HIDDEN_MARKER_991" not in res_sample_err.text
+    assert "HIDDEN_ONLY_" not in json.dumps(sample_err_data["result"])
+
+
+async def test_step33_all_verdicts_hidden_confidentiality_and_sample_preservation(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+):
+    """Step 3.3: Verify hidden-test redaction across all evaluation verdicts while preserving sample diagnostics."""
+    question = await create_question_with_test_cases(db_session, "All Verdicts Confidentiality Q", "all-verdicts-q")
+    cookies = await register_student(async_client, "verdict_audit@example.com")
+    decision = ExecutionPolicyDecision(engine="docker", language="python", fallback_used=False, reason="test")
+
+    scenarios = [
+        (
+            "Accepted",
+            "python",
+            "print('ok')",
+            lambda req: CodeExecutionResult(0, {"hello": "olleh", "world": "dlrow", "secret_hidden_string": "gnirts_neddih_terces"}[req.input_data], "", False, False, False, 9.0, "docker", "cid"),
+            "Accepted",
+            3,
+        ),
+        (
+            "Wrong Answer",
+            "python",
+            "print('wrong')",
+            lambda req: CodeExecutionResult(0, "bad_out", "", False, False, False, 9.0, "docker", "cid"),
+            "Wrong Answer",
+            0,
+        ),
+        (
+            "Runtime Error",
+            "python",
+            "print('err')",
+            lambda req: CodeExecutionResult(1, "", f"ValueError: LEAK:{req.input_data}", False, False, False, 9.0, "docker", "cid"),
+            "Runtime Error",
+            0,
+        ),
+        (
+            "Time Limit Exceeded",
+            "python",
+            "while True: pass",
+            lambda req: CodeExecutionResult(-1, "", "", True, False, False, 2000.0, "docker", "cid"),
+            "Time Limit Exceeded",
+            0,
+        ),
+        (
+            "Output Limit Exceeded",
+            "python",
+            "print('A' * 100000)",
+            lambda req: CodeExecutionResult(-1, "secret_out", "Output Limit Exceeded", False, True, False, 15.0, "docker", "cid"),
+            "Output Limit Exceeded",
+            0,
+        ),
+        (
+            "OOM Killed",
+            "python",
+            "a = [1] * 10**9",
+            lambda req: CodeExecutionResult(137, "", "", False, False, True, 50.0, "docker", "cid"),
+            "Runtime Error",
+            0,
+        ),
+        (
+            "Compilation Error",
+            "cpp",
+            "int main() { broken }",
+            lambda req: CodeExecutionResult(1, "", "main.cpp:1: error: expected ';'", False, False, False, 12.0, "docker", "cid"),
+            "Compilation Error",
+            0,
+        ),
+        (
+            "Security Violation",
+            "python",
+            "import os\nprint(os.listdir('.'))",
+            lambda req: CodeExecutionResult(0, "", "", False, False, False, 0.0, "docker", "cid"),
+            "Compilation Error",
+            0,
+        ),
+    ]
+
+    for label, lang, code, result_factory, expected_verdict, expected_passed in scenarios:
+        class ScenarioRunner:
+            engine_name = "docker"
+
+            async def run(self, request: CodeExecutionRequest) -> CodeExecutionResult:
+                return result_factory(request)
+
+        with patch(
+            "app.modules.coding.services.evaluation_service.get_code_runner",
+            return_value=(ScenarioRunner(), ExecutionPolicyDecision(engine="docker", language=lang, fallback_used=False, reason=label)),
+        ):
+            res = await async_client.post(
+                "/api/v1/coding/submissions?evaluate=true",
+                json={"question_id": str(question.id), "language": lang, "code": code},
+                cookies=cookies,
+            )
+            assert res.status_code == 201, f"{label} failed: {res.text}"
+            body = res.json()
+            assert body["result"]["verdict"] == expected_verdict, label
+            assert body["result"]["passed_test_cases"] == expected_passed, label
+            assert body["result"]["total_test_cases"] == 3, label
+            assert "secret_hidden_string" not in res.text, label
+            assert "gnirts_neddih_terces" not in res.text, label
+
+            tc_results = body["result"]["test_case_results"]
+            sample_cases = [tc for tc in tc_results if tc["is_sample"]]
+            hidden_cases = [tc for tc in tc_results if not tc["is_sample"]]
+            assert len(sample_cases) == 2
+            assert len(hidden_cases) == 1
+
+            # Sample cases preserve input, expected output, test_case_id, and status
+            for sc in sample_cases:
+                assert sc["test_case_id"] is not None
+                assert sc["input_data"] is not None
+                assert sc["expected_output"] is not None
+                assert sc["passed"] is not None
+                assert sc["verdict"] is not None
+
+            # Hidden case always redacts sensitive fields and status under default policy
+            hc = hidden_cases[0]
+            assert hc["test_case_id"] is None
+            assert hc["order_index"] is None
+            assert hc["execution_time_ms"] is None
+            assert hc["input_data"] is None
+            assert hc["expected_output"] is None
+            assert hc["actual_output"] is None
+            assert hc["error_message"] is None
+            assert hc["passed"] is None
+            assert hc["verdict"] is None
+
+        # Verify GET /submissions/{id} matches identical redaction
+        get_res = await async_client.get(f"/api/v1/coding/submissions/{body['id']}", cookies=cookies)
+        assert get_res.status_code == 200
+        assert "secret_hidden_string" not in get_res.text
+        assert "gnirts_neddih_terces" not in get_res.text

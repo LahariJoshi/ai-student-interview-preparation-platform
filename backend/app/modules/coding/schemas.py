@@ -227,12 +227,14 @@ class SubmissionStatusUpdate(BaseModel):
 
 
 class TestCaseRunResultOut(BaseModel):
-    test_case_id: UUID
-    order_index: int
-    is_sample: bool
-    passed: bool
-    verdict: str
-    execution_time_ms: float = 0.0
+    model_config = ConfigDict(extra="ignore")
+
+    test_case_id: Optional[UUID] = None
+    order_index: Optional[int] = None
+    is_sample: bool = False
+    passed: Optional[bool] = None
+    verdict: Optional[str] = None
+    execution_time_ms: Optional[float] = None
     actual_output: Optional[str] = None
     expected_output: Optional[str] = None
     input_data: Optional[str] = None
@@ -282,7 +284,7 @@ class SubmissionResultSummaryOut(BaseModel):
     execution_time_ms: Optional[float] = None
     memory_kb: Optional[float] = None
     error_message: Optional[str] = None
-    test_case_results: Optional[List[Dict[str, Any]]] = None
+    test_case_results: Optional[List[TestCaseRunResultOut]] = None
 
 
 class SubmissionOut(BaseModel):
