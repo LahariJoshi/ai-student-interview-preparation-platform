@@ -48,6 +48,10 @@ import app.modules.coding.services.submission_service as sub_service
 import app.modules.coding.services.evaluation_service as eval_service
 import app.modules.coding.services.performance_service as perf_service
 from app.modules.coding.services.execution_policy import ExecutionPolicyError
+from app.modules.coding.services.rate_limiter import (
+    enforce_run_rate_limit,
+    enforce_submission_rate_limit,
+)
 from app.modules.coding.services.question_service import (
     create_question,
     get_questions,
@@ -473,6 +477,7 @@ async def submit_code(
     Validates question existence, user authentication, language, and non-empty code.
     Persists submission in 'pending' status. If evaluate is True, executes code sandbox.
     """
+    await enforce_submission_rate_limit(current_user)
     try:
         sub_dict = await sub_service.create_submission(
             db=db,
@@ -632,6 +637,7 @@ async def evaluate_existing_submission(
     and returns full evaluation results with hidden test case I/O redacted.
     Enforces user isolation (students can only evaluate their own submissions).
     """
+    await enforce_submission_rate_limit(current_user)
     try:
         return await eval_service.evaluate_submission(
             db=db,
@@ -655,6 +661,7 @@ async def run_code(
     Interactive 'Run Code' endpoint under /api/v1/coding/run.
     Accepts question_id (UUID or slug) in the request body.
     """
+    await enforce_run_rate_limit(current_user)
     if not payload.question_id:
         raise HTTPException(
             status_code=http_status.HTTP_400_BAD_REQUEST,
@@ -686,6 +693,7 @@ async def run_code_sample(
     Executes student code in an isolated sandbox against ONLY sample test cases.
     Does NOT persist submission or result in database.
     """
+    await enforce_run_rate_limit(current_user)
     try:
         return await eval_service.run_sample_code(
             db=db,

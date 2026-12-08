@@ -111,6 +111,10 @@ class Settings(BaseSettings):
     CODING_SUBMISSION_RATE_LIMIT_MAX: int = Field(default=15, ge=1, le=1000)
     CODING_RUN_RATE_LIMIT_MAX: int = Field(default=30, ge=1, le=1000)
 
+    # Coding Execution Concurrency & Queue Limits
+    CODING_MAX_CONCURRENT_EXECUTIONS: int = Field(default=4, ge=1, le=64)
+    CODING_EXECUTION_WAIT_TIMEOUT_SECONDS: float = Field(default=30.0, ge=0.5, le=300.0)
+
     @field_validator("CODING_EXECUTION_ENGINE")
     @classmethod
     def validate_coding_execution_engine(cls, v: str) -> str:

@@ -13,6 +13,8 @@ Provides:
 """
 
 import asyncio
+from contextvars import ContextVar
+import anyio
 import json
 import logging
 import os
@@ -23,7 +25,7 @@ import tempfile
 import threading
 import time
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Literal, Optional, Protocol, Sequence, Tuple
 
@@ -85,6 +87,51 @@ class CodeExecutionRequest:
             raise ValueError("CodeExecutionRequest.cmd must be a non-empty command sequence.")
 
 
+TerminationOutcome = Literal[
+    "confirmed_terminated",
+    "cleanup_timeout",
+    "cleanup_failed",
+    "unknown",
+]
+
+_cleanup_outcome_tls = threading.local()
+
+
+@dataclass(eq=False)
+class ExecutionAttemptTracker:
+    """
+    Tracks the real OS process / Docker container lifetime across `asyncio.to_thread`
+    cancellation boundaries so concurrency slots and temp directories are held until
+    actual termination is confirmed.
+    """
+
+    engine: EngineType
+    container_name: Optional[str] = None
+    proc: Any = None
+    container_started: bool = False
+    termination_confirmed: bool = True
+    cleanup_status: TerminationOutcome = "confirmed_terminated"
+    worker_done_event: threading.Event = field(default_factory=threading.Event)
+
+
+_execution_attempt_observer: ContextVar[Optional[Callable[[ExecutionAttemptTracker], None]]] = ContextVar(
+    "_coding_execution_attempt_observer",
+    default=None,
+)
+
+
+def register_execution_attempt_observer(
+    observer: Optional[Callable[[ExecutionAttemptTracker], None]],
+):
+    """Register a task-local observer receiving ExecutionAttemptTracker instances."""
+    return _execution_attempt_observer.set(observer)
+
+
+def reset_execution_attempt_observer(token: Any) -> None:
+    """Restore previous task-local execution-attempt observer."""
+    _execution_attempt_observer.reset(token)
+
+
 @dataclass(frozen=True)
 class CodeExecutionResult:
     """Structured outcome returned by any `CodeRunner` implementation."""
@@ -98,6 +145,7 @@ class CodeExecutionResult:
     elapsed_ms: float
     engine_used: EngineType
     container_id: Optional[str] = None
+    cleanup_status: TerminationOutcome = "confirmed_terminated"
 
 
 class SandboxUnavailableError(ExecutionPolicyError):
@@ -128,6 +176,7 @@ class ContainerCleanupCoordinator:
         self._cond = threading.Condition()
         self._cleaned = False
         self._in_progress = False
+        self.last_outcome: TerminationOutcome = "confirmed_terminated" if not container_name else "unknown"
 
     def cleanup_once(self) -> bool:
         """
@@ -138,16 +187,31 @@ class ContainerCleanupCoordinator:
             while self._in_progress:
                 self._cond.wait()
             if self._cleaned:
+                self.last_outcome = "confirmed_terminated"
                 return True
             self._in_progress = True
 
         removed = False
+        outcome: TerminationOutcome = "unknown"
         try:
-            removed = force_remove_docker_container(self.container_name, timeout_sec=self.timeout_sec)
+            _cleanup_outcome_tls.outcome = None
+            removed = bool(force_remove_docker_container(self.container_name, timeout_sec=self.timeout_sec))
+            recorded = getattr(_cleanup_outcome_tls, "outcome", None)
+            if removed:
+                outcome = "confirmed_terminated"
+            elif recorded in ("cleanup_timeout", "cleanup_failed", "unknown"):
+                outcome = recorded
+            else:
+                outcome = "cleanup_failed"
             return removed
+        except Exception as exc:
+            outcome = "unknown"
+            logger.warning("Unexpected error coordinating cleanup for %s: %s", self.container_name, exc)
+            return False
         finally:
             with self._cond:
                 self._in_progress = False
+                self.last_outcome = outcome
                 if removed:
                     self._cleaned = True
                 self._cond.notify_all()
@@ -161,6 +225,7 @@ def force_remove_docker_container(container_name: str, timeout_sec: float = 5.0)
     returns False (and logs a warning) on timeout, daemon error, or unexpected failure.
     """
     if not container_name:
+        _cleanup_outcome_tls.outcome = "confirmed_terminated"
         return True
 
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
@@ -175,9 +240,11 @@ def force_remove_docker_container(container_name: str, timeout_sec: float = 5.0)
             creationflags=creationflags,
         )
         if proc.returncode == 0:
+            _cleanup_outcome_tls.outcome = "confirmed_terminated"
             return True
         err_lower = (proc.stderr or b"").decode("utf-8", errors="replace").lower()
         if "no such container" in err_lower:
+            _cleanup_outcome_tls.outcome = "confirmed_terminated"
             return True
         logger.warning(
             "docker rm -f %s failed with rc=%s: %s",
@@ -185,13 +252,36 @@ def force_remove_docker_container(container_name: str, timeout_sec: float = 5.0)
             proc.returncode,
             err_lower.strip() or "unknown error",
         )
+        _cleanup_outcome_tls.outcome = "cleanup_failed"
         return False
     except subprocess.TimeoutExpired as exc:
         logger.warning("docker rm -f %s timed out after %.1fs: %s", container_name, timeout_sec, exc)
+        _cleanup_outcome_tls.outcome = "cleanup_timeout"
         return False
     except Exception as exc:
         logger.warning("docker rm -f %s encountered unexpected error: %s", container_name, exc)
+        _cleanup_outcome_tls.outcome = "unknown"
         return False
+
+
+def force_remove_docker_container_detailed(
+    container_name: str,
+    timeout_sec: float = 5.0,
+) -> TerminationOutcome:
+    """
+    Remove a Docker container and return the explicit `TerminationOutcome` without
+    conflating timeouts or daemon errors with confirmed termination.
+    """
+    if not container_name:
+        return "confirmed_terminated"
+    _cleanup_outcome_tls.outcome = None
+    removed = bool(force_remove_docker_container(container_name, timeout_sec=timeout_sec))
+    if removed:
+        return "confirmed_terminated"
+    recorded = getattr(_cleanup_outcome_tls, "outcome", None)
+    if recorded in ("cleanup_timeout", "cleanup_failed", "unknown"):
+        return recorded
+    return "cleanup_failed"
 
 
 def _build_docker_cli_env() -> Dict[str, str]:
@@ -338,6 +428,8 @@ def run_streaming_subprocess(
     on_abort: Optional[Callable[[], None]] = None,
     use_new_session: bool = True,
     abort_wait_timeout_sec: float = 6.0,
+    cancel_event: Optional[threading.Event] = None,
+    proc_observer: Optional[Callable[[Any], None]] = None,
 ) -> Tuple[int, str, str, bool, bool, float]:
     """
     Execute a child process with concurrent stdout/stderr draining, non-blocking
@@ -374,6 +466,8 @@ def run_streaming_subprocess(
         popen_kwargs["start_new_session"] = True
 
     proc = subprocess.Popen(cmd, **popen_kwargs)
+    if proc_observer is not None:
+        proc_observer(proc)
     new_session_active = sys.platform != "win32" and use_new_session
 
     def _trigger_abort_once(wait_for_completion: bool = True) -> None:
@@ -471,8 +565,34 @@ def run_streaming_subprocess(
         t_in.start()
 
     waited_for_abort = False
+    cancelled_triggered = False
     try:
-        returncode = proc.wait(timeout=timeout_sec)
+        if cancel_event is None:
+            returncode = proc.wait(timeout=timeout_sec)
+        else:
+            deadline = time.perf_counter() + max(0.0, float(timeout_sec))
+            while True:
+                if cancel_event.is_set():
+                    cancelled_triggered = True
+                    break
+                remaining = deadline - time.perf_counter()
+                if remaining <= 0:
+                    raise subprocess.TimeoutExpired(cmd=cmd, timeout=timeout_sec)
+                slice_timeout = min(remaining, 0.05)
+                try:
+                    returncode = proc.wait(timeout=slice_timeout)
+                    break
+                except subprocess.TimeoutExpired:
+                    continue
+
+            if cancelled_triggered:
+                abort_event.set()
+                _trigger_abort_once(wait_for_completion=True)
+                waited_for_abort = True
+                try:
+                    returncode = proc.wait(timeout=1.0)
+                except Exception:
+                    returncode = -1
     except subprocess.TimeoutExpired:
         with byte_lock:
             if not limit_exceeded and not abort_event.is_set():
@@ -762,7 +882,12 @@ class HostSubprocessRunner:
         self.settings = app_settings or default_settings
         self.allowed_mount_roots = allowed_mount_roots
 
-    def run_sync(self, request: CodeExecutionRequest) -> CodeExecutionResult:
+    def run_sync(
+        self,
+        request: CodeExecutionRequest,
+        cancel_event: Optional[threading.Event] = None,
+        tracker: Optional[ExecutionAttemptTracker] = None,
+    ) -> CodeExecutionResult:
         if not self.settings.is_development():
             raise ExecutionPolicyError(
                 detail="Host subprocess code execution is strictly forbidden outside local development.",
@@ -775,17 +900,54 @@ class HostSubprocessRunner:
         work_path = validate_sandbox_mount_dir(request.work_dir, allowed_roots=self.allowed_mount_roots)
         max_bytes = request.max_output_bytes if request.max_output_bytes is not None else self.settings.CODING_MAX_OUTPUT_BYTES
 
-        try:
-            rc, stdout_str, stderr_str, timed_out, ole, elapsed_ms = run_streaming_subprocess(
-                cmd=request.cmd,
-                input_str=request.input_data,
-                cwd=str(work_path),
-                env=request.host_env,
-                timeout_sec=request.timeout_sec,
-                max_output_bytes=max_bytes,
-                use_new_session=True,
+        if cancel_event is not None and cancel_event.is_set():
+            if tracker is not None:
+                tracker.container_started = False
+                tracker.termination_confirmed = True
+                tracker.cleanup_status = "confirmed_terminated"
+            return CodeExecutionResult(
+                returncode=-1,
+                stdout="",
+                stderr="Execution cancelled before process launch.",
+                timed_out=False,
+                output_limit_exceeded=False,
+                oom_killed=False,
+                elapsed_ms=0.0,
+                engine_used="host",
+                cleanup_status="confirmed_terminated",
             )
+
+        if tracker is not None:
+            tracker.container_started = True
+            tracker.termination_confirmed = False
+            tracker.cleanup_status = "unknown"
+
+        def _on_proc(proc: Any) -> None:
+            if tracker is not None:
+                tracker.proc = proc
+
+        stream_kwargs: Dict[str, Any] = {
+            "cmd": request.cmd,
+            "input_str": request.input_data,
+            "cwd": str(work_path),
+            "env": request.host_env,
+            "timeout_sec": request.timeout_sec,
+            "max_output_bytes": max_bytes,
+            "use_new_session": True,
+        }
+        if cancel_event is not None:
+            stream_kwargs["cancel_event"] = cancel_event
+        if tracker is not None:
+            stream_kwargs["proc_observer"] = _on_proc
+
+        cleanup_status: TerminationOutcome = "confirmed_terminated"
+        try:
+            rc, stdout_str, stderr_str, timed_out, ole, elapsed_ms = run_streaming_subprocess(**stream_kwargs)
         except (FileNotFoundError, OSError) as exc:
+            if tracker is not None and tracker.proc is None:
+                tracker.container_started = False
+                tracker.termination_confirmed = True
+                tracker.cleanup_status = "confirmed_terminated"
             return CodeExecutionResult(
                 returncode=-1,
                 stdout="",
@@ -795,7 +957,29 @@ class HostSubprocessRunner:
                 oom_killed=False,
                 elapsed_ms=0.0,
                 engine_used="host",
+                cleanup_status="confirmed_terminated",
             )
+        finally:
+            if tracker is not None and tracker.proc is not None:
+                proc_obj = tracker.proc
+                alive = hasattr(proc_obj, "poll") and proc_obj.poll() is None
+                if alive:
+                    try:
+                        terminate_process_tree_sync(proc_obj, new_session_used=True)
+                    except Exception:
+                        pass
+                    alive = hasattr(proc_obj, "poll") and proc_obj.poll() is None
+                if alive:
+                    cleanup_status = "cleanup_failed"
+                    tracker.termination_confirmed = False
+                    tracker.cleanup_status = cleanup_status
+                else:
+                    cleanup_status = "confirmed_terminated"
+                    tracker.termination_confirmed = True
+                    tracker.cleanup_status = cleanup_status
+            elif tracker is not None:
+                tracker.termination_confirmed = True
+                tracker.cleanup_status = "confirmed_terminated"
 
         return CodeExecutionResult(
             returncode=rc,
@@ -806,10 +990,15 @@ class HostSubprocessRunner:
             oom_killed=False,
             elapsed_ms=elapsed_ms,
             engine_used="host",
+            cleanup_status=cleanup_status,
         )
 
     async def run(self, request: CodeExecutionRequest) -> CodeExecutionResult:
-        return await asyncio.to_thread(self.run_sync, request)
+        return await _run_cancellable_sync(
+            engine="host",
+            run_fn=self.run_sync,
+            request=request,
+        )
 
 
 class DockerSandboxRunner:
@@ -920,7 +1109,12 @@ class DockerSandboxRunner:
         docker_cmd.extend(request.cmd)
         return docker_cmd
 
-    def run_sync(self, request: CodeExecutionRequest) -> CodeExecutionResult:
+    def run_sync(
+        self,
+        request: CodeExecutionRequest,
+        cancel_event: Optional[threading.Event] = None,
+        tracker: Optional[ExecutionAttemptTracker] = None,
+    ) -> CodeExecutionResult:
         lang = validate_supported_language(request.language)
         if not request.cmd or not str(request.cmd[0]).strip():
             raise ValueError("CodeExecutionRequest.cmd must be non-empty.")
@@ -936,23 +1130,61 @@ class DockerSandboxRunner:
 
         container_name = f"ir_sbx_{uuid.uuid4().hex[:16]}"
         docker_cmd = self.build_docker_command(request, container_name)
+
+        if cancel_event is not None and cancel_event.is_set():
+            if tracker is not None:
+                tracker.container_started = False
+                tracker.termination_confirmed = True
+                tracker.cleanup_status = "confirmed_terminated"
+            return CodeExecutionResult(
+                returncode=-1,
+                stdout="",
+                stderr="Execution cancelled before container creation.",
+                timed_out=False,
+                output_limit_exceeded=False,
+                oom_killed=False,
+                elapsed_ms=0.0,
+                engine_used="docker",
+                container_id=container_name,
+                cleanup_status="confirmed_terminated",
+            )
+
         cleanup = ContainerCleanupCoordinator(container_name=container_name)
         max_bytes = request.max_output_bytes if request.max_output_bytes is not None else self.settings.CODING_MAX_OUTPUT_BYTES
         effective_timeout = max(0.2, float(request.timeout_sec) + float(self.settings.DOCKER_CONTAINER_BOOT_OVERHEAD_SEC))
 
+        if tracker is not None:
+            tracker.container_name = container_name
+            tracker.container_started = True
+            tracker.termination_confirmed = False
+            tracker.cleanup_status = "unknown"
+
+        def _on_proc(proc: Any) -> None:
+            if tracker is not None:
+                tracker.proc = proc
+
+        stream_kwargs: Dict[str, Any] = {
+            "cmd": docker_cmd,
+            "input_str": request.input_data if request.stage == "execute" else None,
+            "env": _build_docker_cli_env(),
+            "timeout_sec": effective_timeout,
+            "max_output_bytes": max_bytes,
+            "on_abort": cleanup.cleanup_once,
+            "use_new_session": True,
+        }
+        if cancel_event is not None:
+            stream_kwargs["cancel_event"] = cancel_event
+        if tracker is not None:
+            stream_kwargs["proc_observer"] = _on_proc
+
         oom_killed = False
+        cleanup_status: TerminationOutcome = "unknown"
+        cli_not_started = False
         try:
             try:
-                rc, stdout_str, stderr_str, timed_out, ole, elapsed_ms = run_streaming_subprocess(
-                    cmd=docker_cmd,
-                    input_str=request.input_data if request.stage == "execute" else None,
-                    env=_build_docker_cli_env(),
-                    timeout_sec=effective_timeout,
-                    max_output_bytes=max_bytes,
-                    on_abort=cleanup.cleanup_once,
-                    use_new_session=True,
-                )
+                rc, stdout_str, stderr_str, timed_out, ole, elapsed_ms = run_streaming_subprocess(**stream_kwargs)
             except (FileNotFoundError, OSError) as exc:
+                cli_not_started = True
                 raise SandboxUnavailableError(f"Failed to invoke Docker CLI: {exc}", status_code=503) from exc
 
             if not timed_out and not ole:
@@ -964,7 +1196,31 @@ class DockerSandboxRunner:
                 if rc == 137:
                     oom_killed = _inspect_container_oom_killed(container_name)
         finally:
-            cleanup.cleanup_once()
+            if cli_not_started and tracker is not None and tracker.proc is None:
+                tracker.container_started = False
+                tracker.termination_confirmed = True
+                tracker.cleanup_status = "confirmed_terminated"
+            else:
+                removed = cleanup.cleanup_once()
+                cli_alive = bool(
+                    tracker is not None
+                    and tracker.proc is not None
+                    and hasattr(tracker.proc, "poll")
+                    and tracker.proc.poll() is None
+                )
+                if removed and not cli_alive:
+                    cleanup_status = "confirmed_terminated"
+                    if tracker is not None:
+                        tracker.termination_confirmed = True
+                        tracker.cleanup_status = cleanup_status
+                else:
+                    if cli_alive:
+                        cleanup_status = "cleanup_failed"
+                    else:
+                        cleanup_status = cleanup.last_outcome
+                    if tracker is not None:
+                        tracker.termination_confirmed = False
+                        tracker.cleanup_status = cleanup_status
 
         return CodeExecutionResult(
             returncode=rc,
@@ -976,10 +1232,58 @@ class DockerSandboxRunner:
             elapsed_ms=elapsed_ms,
             engine_used="docker",
             container_id=container_name,
+            cleanup_status=cleanup_status,
         )
 
     async def run(self, request: CodeExecutionRequest) -> CodeExecutionResult:
-        return await asyncio.to_thread(self.run_sync, request)
+        return await _run_cancellable_sync(
+            engine="docker",
+            run_fn=self.run_sync,
+            request=request,
+        )
+
+
+async def _run_cancellable_sync(
+    *,
+    engine: EngineType,
+    run_fn: Callable[[CodeExecutionRequest, Optional[threading.Event], Optional[ExecutionAttemptTracker]], CodeExecutionResult],
+    request: CodeExecutionRequest,
+    cancel_drain_timeout_sec: float = 12.0,
+) -> CodeExecutionResult:
+    """
+    Execute a synchronous runner inside a worker thread with deterministic
+    cancellation propagation and bounded termination confirmation before unwinding.
+    """
+    tracker = ExecutionAttemptTracker(engine=engine)
+    observer = _execution_attempt_observer.get()
+    if observer is not None:
+        observer(tracker)
+
+    cancel_event = threading.Event()
+    loop = asyncio.get_running_loop()
+
+    def _invoke() -> CodeExecutionResult:
+        try:
+            return run_fn(request, cancel_event, tracker)
+        finally:
+            tracker.worker_done_event.set()
+
+    thread_fut = loop.run_in_executor(None, _invoke)
+    try:
+        return await asyncio.shield(thread_fut)
+    except asyncio.CancelledError:
+        cancel_event.set()
+        with anyio.CancelScope(shield=True):
+            try:
+                async with asyncio.timeout(cancel_drain_timeout_sec):
+                    await asyncio.shield(thread_fut)
+            except TimeoutError:
+                tracker.termination_confirmed = False
+                tracker.cleanup_status = "unknown"
+            except BaseException:
+                # Worker raised after cleanup/finally updated tracker.
+                pass
+        raise
 
 
 def get_code_runner(

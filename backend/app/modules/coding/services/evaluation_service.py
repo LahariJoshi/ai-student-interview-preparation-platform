@@ -1,5 +1,9 @@
 import ast
 import asyncio
+from collections import deque
+from contextlib import asynccontextmanager
+from contextvars import ContextVar
+import anyio
 import io
 import json
 import logging
@@ -8,14 +12,15 @@ import re
 import shutil
 import sys
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional, List, Dict, Any, Tuple
-from sqlalchemy import select
+from typing import Optional, List, Dict, Any, Tuple, Literal, Deque
+from sqlalchemy import select, update
 from sqlalchemy.orm import selectinload
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 from fastapi import HTTPException, status as http_status
 
 from app.core.config import settings
@@ -26,6 +31,7 @@ from app.db.models.coding import (
     CodingResult,
 )
 from app.modules.coding.services.execution_policy import (
+    EngineType,
     ExecutionPolicyDecision,
     ExecutionPolicyError,
     validate_supported_language,
@@ -34,7 +40,12 @@ from app.modules.coding.services.sandbox_runner import (
     CodeExecutionRequest,
     CodeExecutionResult,
     CodeRunner,
+    ExecutionAttemptTracker,
+    force_remove_docker_container_detailed,
     get_code_runner,
+    register_execution_attempt_observer,
+    reset_execution_attempt_observer,
+    terminate_process_tree_sync,
 )
 from app.modules.coding.services.test_case_service import normalize_io_text
 from app.modules.coding.services.submission_service import (
@@ -438,6 +449,640 @@ class _PreparedExecutionSession:
 def _cleanup_eval_root(eval_root: Optional[Path]) -> None:
     if eval_root is not None:
         shutil.rmtree(eval_root, ignore_errors=True)
+
+
+def _cleanup_eval_root_confirmed(eval_root: Optional[Path]) -> bool:
+    """
+    Attempt strict removal of `eval_root` and return True only once the directory
+    is confirmed absent from the filesystem.
+    """
+    if eval_root is None or not eval_root.exists():
+        return True
+    try:
+        shutil.rmtree(eval_root, ignore_errors=False)
+    except FileNotFoundError:
+        return True
+    except Exception as exc:
+        logger.warning("Deferred eval_root cleanup failed for %s: %s", eval_root, exc)
+        return not eval_root.exists()
+    return not eval_root.exists()
+
+
+# ============================================================================
+# PROCESS-WIDE EXECUTION CONCURRENCY COORDINATOR & QUARANTINE REAPER
+# ============================================================================
+
+LeaseState = Literal[
+    "ACTIVE",
+    "DELIVERING",
+    "DELIVERED",
+    "QUARANTINED",
+    "RELEASED",
+]
+
+
+class StaleExecutionLeaseError(RuntimeError):
+    """Raised when a delivered waiter lease was invalidated by a coordinator reset."""
+
+
+@dataclass(eq=False)
+class _WaiterEntry:
+    loop: asyncio.AbstractEventLoop
+    future: asyncio.Future
+    enqueued_state: Literal["WAITING", "TRANSFERRED", "ABORTED"] = "WAITING"
+    lease: Optional["_SlotLease"] = None
+
+
+@dataclass(eq=False)
+class _SlotLease:
+    lease_id: uuid.UUID
+    coordinator_epoch: int
+    state: LeaseState
+    owner_loop: Optional[asyncio.AbstractEventLoop]
+    waiter_entry: Optional[_WaiterEntry] = None
+    quarantine_transferred: bool = False
+
+
+@dataclass(eq=False)
+class _QuarantineRecord:
+    record_id: uuid.UUID
+    lease: _SlotLease
+    container_name: Optional[str]
+    engine: EngineType
+    proc: Any
+    eval_root: Optional[Path]
+    worker_done_event: threading.Event
+    reason: str
+    trackers: Tuple[ExecutionAttemptTracker, ...] = ()
+
+
+@dataclass(eq=False)
+class _ExecutionSlotContext:
+    lease: _SlotLease
+    eval_root: Optional[Path]
+    trackers: List[ExecutionAttemptTracker]
+    ownership_transferred_to_reaper: bool = False
+
+    def __init__(self, lease: _SlotLease, eval_root: Optional[Path]) -> None:
+        self.lease = lease
+        self.eval_root = eval_root
+        self.trackers = []
+        self.ownership_transferred_to_reaper = False
+
+    def record_tracker(self, tracker: ExecutionAttemptTracker) -> None:
+        self.trackers.append(tracker)
+
+    def first_unconfirmed_tracker(self) -> Optional[ExecutionAttemptTracker]:
+        for tracker in self.trackers:
+            if (not tracker.termination_confirmed) or (not tracker.worker_done_event.is_set()):
+                return tracker
+        return None
+
+    def all_unconfirmed_trackers(self) -> List[ExecutionAttemptTracker]:
+        return [
+            tracker
+            for tracker in self.trackers
+            if (not tracker.termination_confirmed) or (not tracker.worker_done_event.is_set())
+        ]
+
+
+_IN_EXECUTION_SLOT: ContextVar[bool] = ContextVar("_coding_in_execution_slot", default=False)
+
+_state_lock = threading.Lock()
+_coordinator_epoch: int = 1
+_active_executions: int = 0
+_active_leases: Dict[uuid.UUID, _SlotLease] = {}
+_waiters: Deque[_WaiterEntry] = deque()
+_quarantined_records: Dict[uuid.UUID, _QuarantineRecord] = {}
+_active_submission_claims: set[uuid.UUID] = set()
+
+_reaper_wakeup_event = threading.Event()
+_reaper_thread: Optional[threading.Thread] = None
+
+
+def _cancel_future_on_loop(fut: asyncio.Future) -> None:
+    if not fut.done():
+        fut.cancel()
+
+
+def _assert_invariants_locked() -> None:
+    if _active_executions < 0 or _active_executions != len(_active_leases):
+        raise RuntimeError(
+            f"Execution slot accounting invariant violated: "
+            f"active_executions={_active_executions}, registered_leases={len(_active_leases)}"
+        )
+
+
+def _reclaim_lease_locked(
+    lease: _SlotLease,
+    *,
+    expected_states: Tuple[LeaseState, ...],
+    require_current_epoch: bool = False,
+) -> None:
+    global _active_executions
+    if require_current_epoch:
+        if lease.coordinator_epoch != _coordinator_epoch:
+            raise RuntimeError("Stale or cross-epoch slot lease rejected.")
+    elif lease.coordinator_epoch <= 0 or lease.coordinator_epoch > _coordinator_epoch:
+        raise RuntimeError("Invalid slot lease epoch rejected.")
+
+    registered = _active_leases.get(lease.lease_id)
+    if registered is not lease:
+        raise RuntimeError("Unregistered or fabricated slot lease rejected.")
+    if lease.state not in expected_states:
+        raise RuntimeError(f"Invalid lease transition from state '{lease.state}'.")
+    if _active_executions <= 0:
+        raise RuntimeError("Execution slot counter underflow detected.")
+
+    lease.state = "RELEASED"
+    _active_leases.pop(lease.lease_id)
+    _active_executions -= 1
+    _assert_invariants_locked()
+
+
+def _reclaim_closed_loop_unaccepted_locked() -> None:
+    for lease in list(_active_leases.values()):
+        if (
+            lease.state in ("DELIVERING", "DELIVERED")
+            and lease.owner_loop is not None
+            and lease.owner_loop.is_closed()
+        ):
+            if lease.waiter_entry is not None:
+                lease.waiter_entry.enqueued_state = "ABORTED"
+            _reclaim_lease_locked(
+                lease,
+                expected_states=("DELIVERING", "DELIVERED"),
+                require_current_epoch=False,
+            )
+
+
+def _drain_waiters_locked(current_limit: int) -> None:
+    global _active_executions
+    _reclaim_closed_loop_unaccepted_locked()
+    while _active_executions < current_limit and _waiters:
+        entry = _waiters.popleft()
+        if entry.enqueued_state != "WAITING" or entry.loop.is_closed():
+            entry.enqueued_state = "ABORTED"
+            continue
+
+        entry.enqueued_state = "TRANSFERRED"
+        lease = _SlotLease(
+            lease_id=uuid.uuid4(),
+            coordinator_epoch=_coordinator_epoch,
+            state="DELIVERING",
+            owner_loop=entry.loop,
+            waiter_entry=entry,
+        )
+        entry.lease = lease
+        _active_leases[lease.lease_id] = lease
+        _active_executions += 1
+        _assert_invariants_locked()
+
+        try:
+            entry.loop.call_soon_threadsafe(_complete_waiter_handoff_on_loop, entry, lease)
+        except RuntimeError:
+            entry.enqueued_state = "ABORTED"
+            _reclaim_lease_locked(
+                lease,
+                expected_states=("DELIVERING",),
+                require_current_epoch=True,
+            )
+            continue
+
+
+def _complete_waiter_handoff_on_loop(entry: _WaiterEntry, lease: _SlotLease) -> None:
+    """Execute exclusively on `entry.loop`'s thread via `call_soon_threadsafe`."""
+    current_limit = max(1, int(settings.CODING_MAX_CONCURRENT_EXECUTIONS))
+    with _state_lock:
+        if (
+            lease.coordinator_epoch != _coordinator_epoch
+            or _active_leases.get(lease.lease_id) is not lease
+            or lease.state != "DELIVERING"
+            or entry.enqueued_state != "TRANSFERRED"
+        ):
+            return
+
+        # Thread-safe: executing on entry.loop's thread.
+        if entry.future.done():
+            entry.enqueued_state = "ABORTED"
+            _reclaim_lease_locked(
+                lease,
+                expected_states=("DELIVERING",),
+                require_current_epoch=True,
+            )
+            _drain_waiters_locked(current_limit)
+            return
+
+        # Atomic Future delivery + DELIVERING -> DELIVERED transition under _state_lock.
+        try:
+            entry.future.set_result(lease)
+        except Exception:
+            entry.enqueued_state = "ABORTED"
+            _reclaim_lease_locked(
+                lease,
+                expected_states=("DELIVERING",),
+                require_current_epoch=True,
+            )
+            _drain_waiters_locked(current_limit)
+            return
+
+        lease.state = "DELIVERED"
+        _assert_invariants_locked()
+
+
+def _accept_delivered_lease(delivered: _SlotLease) -> _SlotLease:
+    with _state_lock:
+        if (
+            delivered.coordinator_epoch != _coordinator_epoch
+            or _active_leases.get(delivered.lease_id) is not delivered
+            or delivered.state != "DELIVERED"
+        ):
+            raise StaleExecutionLeaseError(
+                "Delivered execution slot lease was invalidated by a coordinator reset."
+            )
+        delivered.state = "ACTIVE"
+        _assert_invariants_locked()
+        return delivered
+
+
+def _release_lease(lease: _SlotLease) -> None:
+    current_limit = max(1, int(settings.CODING_MAX_CONCURRENT_EXECUTIONS))
+    with _state_lock:
+        _reclaim_lease_locked(
+            lease,
+            expected_states=("ACTIVE",),
+            require_current_epoch=False,
+        )
+        _drain_waiters_locked(current_limit)
+
+
+def _complete_quarantined_execution(record: _QuarantineRecord) -> None:
+    current_limit = max(1, int(settings.CODING_MAX_CONCURRENT_EXECUTIONS))
+    with _state_lock:
+        registered = _quarantined_records.get(record.lease.lease_id)
+        if registered is not record:
+            raise RuntimeError("Duplicate or unregistered quarantine reaper completion rejected.")
+        _quarantined_records.pop(record.lease.lease_id)
+        _reclaim_lease_locked(
+            record.lease,
+            expected_states=("QUARANTINED",),
+            require_current_epoch=False,
+        )
+        _drain_waiters_locked(current_limit)
+
+
+def _confirm_single_tracker_cleaned(
+    *,
+    engine: EngineType,
+    proc: Any,
+    container_name: Optional[str],
+    worker_done_event: threading.Event,
+    record_id: uuid.UUID,
+) -> bool:
+    if not worker_done_event.is_set():
+        return False
+
+    if engine == "host":
+        if proc is not None and hasattr(proc, "poll") and proc.poll() is None:
+            try:
+                terminate_process_tree_sync(proc, new_session_used=True)
+            except Exception as exc:
+                logger.warning("Reaper failed to terminate host process for record %s: %s", record_id, exc)
+            if proc.poll() is None:
+                return False
+    else:
+        if proc is not None and hasattr(proc, "poll") and proc.poll() is None:
+            try:
+                terminate_process_tree_sync(proc, new_session_used=True)
+            except Exception as exc:
+                logger.warning("Reaper failed to terminate Docker CLI process %s: %s", container_name, exc)
+            if proc.poll() is None:
+                return False
+
+        if container_name:
+            outcome = force_remove_docker_container_detailed(container_name, timeout_sec=5.0)
+            if outcome != "confirmed_terminated":
+                return False
+    return True
+
+
+def _confirm_quarantined_record_cleaned(record: _QuarantineRecord) -> bool:
+    if record.trackers:
+        for trk in record.trackers:
+            ok = _confirm_single_tracker_cleaned(
+                engine=trk.engine,
+                proc=trk.proc,
+                container_name=trk.container_name,
+                worker_done_event=trk.worker_done_event,
+                record_id=record.record_id,
+            )
+            if not ok:
+                return False
+    else:
+        ok = _confirm_single_tracker_cleaned(
+            engine=record.engine,
+            proc=record.proc,
+            container_name=record.container_name,
+            worker_done_event=record.worker_done_event,
+            record_id=record.record_id,
+        )
+        if not ok:
+            return False
+
+    return _cleanup_eval_root_confirmed(record.eval_root)
+
+
+def reap_quarantined_executions_once() -> int:
+    """
+    Attempt cleanup and lease reclamation for all currently quarantined records.
+    Returns the number of quarantined executions resolved and released.
+    """
+    with _state_lock:
+        pending_records = list(_quarantined_records.values())
+
+    resolved = 0
+    for record in pending_records:
+        if _confirm_quarantined_record_cleaned(record):
+            _complete_quarantined_execution(record)
+            resolved += 1
+    return resolved
+
+
+def _quarantine_reaper_loop() -> None:
+    backoff_sec = 2.0
+    while True:
+        with _state_lock:
+            has_items = bool(_quarantined_records)
+        if not has_items:
+            _reaper_wakeup_event.clear()
+            with _state_lock:
+                if not _quarantined_records:
+                    backoff_sec = 2.0
+            _reaper_wakeup_event.wait(timeout=30.0)
+            continue
+
+        resolved = reap_quarantined_executions_once()
+        if resolved > 0:
+            backoff_sec = 2.0
+            continue
+
+        _reaper_wakeup_event.wait(timeout=backoff_sec)
+        _reaper_wakeup_event.clear()
+        backoff_sec = min(30.0, backoff_sec * 2.0)
+
+
+def _ensure_quarantine_reaper_started_locked() -> None:
+    global _reaper_thread
+    if _reaper_thread is not None and _reaper_thread.is_alive():
+        return
+    _reaper_thread = threading.Thread(
+        target=_quarantine_reaper_loop,
+        name="coding-quarantine-reaper",
+        daemon=True,
+    )
+    _reaper_thread.start()
+
+
+def _quarantine_execution(
+    *,
+    slot_ctx: _ExecutionSlotContext,
+    lease: _SlotLease,
+    tracker: ExecutionAttemptTracker,
+    eval_root: Optional[Path],
+    all_trackers: Optional[List[ExecutionAttemptTracker]] = None,
+) -> _QuarantineRecord:
+    with _state_lock:
+        if lease.coordinator_epoch <= 0 or lease.coordinator_epoch > _coordinator_epoch:
+            raise RuntimeError("Invalid lease epoch for quarantine transfer.")
+        registered = _active_leases.get(lease.lease_id)
+        if registered is not lease:
+            raise RuntimeError("Cannot quarantine unregistered or fabricated slot lease.")
+        if lease.state != "ACTIVE":
+            raise RuntimeError(f"Cannot quarantine lease in state '{lease.state}'.")
+        if lease.quarantine_transferred or lease.lease_id in _quarantined_records:
+            raise RuntimeError("Duplicate quarantine ownership transfer rejected.")
+
+        lease.state = "QUARANTINED"
+        lease.quarantine_transferred = True
+        slot_ctx.ownership_transferred_to_reaper = True
+
+        reason = tracker.cleanup_status if tracker.cleanup_status != "confirmed_terminated" else "unknown"
+        if not tracker.worker_done_event.is_set() and reason == "confirmed_terminated":
+            reason = "unknown"
+
+        tracked_list = tuple(dict.fromkeys(all_trackers or [tracker]))
+        record = _QuarantineRecord(
+            record_id=uuid.uuid4(),
+            lease=lease,
+            container_name=tracker.container_name,
+            engine=tracker.engine,
+            proc=tracker.proc,
+            eval_root=eval_root,
+            worker_done_event=tracker.worker_done_event,
+            reason=reason,
+            trackers=tracked_list,
+        )
+        _quarantined_records[lease.lease_id] = record
+        _reaper_wakeup_event.set()
+        _ensure_quarantine_reaper_started_locked()
+        _assert_invariants_locked()
+        logger.error(
+            "Quarantined coding execution lease %s (engine=%s, container=%s, reason=%s); "
+            "capacity slot and eval_root %s retained until termination confirmed.",
+            lease.lease_id,
+            tracker.engine,
+            tracker.container_name,
+            reason,
+            eval_root,
+        )
+        return record
+
+
+async def _acquire_execution_slot_lease() -> _SlotLease:
+    global _active_executions
+    if _IN_EXECUTION_SLOT.get():
+        raise RuntimeError("Nested execution slot acquisition is forbidden.")
+
+    loop = asyncio.get_running_loop()
+    current_limit = max(1, int(settings.CODING_MAX_CONCURRENT_EXECUTIONS))
+    future: Optional[asyncio.Future] = None
+    entry: Optional[_WaiterEntry] = None
+
+    with _state_lock:
+        _drain_waiters_locked(current_limit)
+        has_eligible_waiter = any(
+            w.enqueued_state == "WAITING" and not w.loop.is_closed()
+            for w in _waiters
+        )
+        if _active_executions < current_limit and not has_eligible_waiter:
+            lease = _SlotLease(
+                lease_id=uuid.uuid4(),
+                coordinator_epoch=_coordinator_epoch,
+                state="ACTIVE",
+                owner_loop=loop,
+            )
+            _active_leases[lease.lease_id] = lease
+            _active_executions += 1
+            _assert_invariants_locked()
+            return lease
+
+        future = loop.create_future()
+        entry = _WaiterEntry(loop=loop, future=future)
+        _waiters.append(entry)
+
+    try:
+        async with asyncio.timeout(settings.CODING_EXECUTION_WAIT_TIMEOUT_SECONDS):
+            delivered = await asyncio.shield(future)
+        return _accept_delivered_lease(delivered)
+    except (TimeoutError, asyncio.CancelledError) as exc:
+        current_limit = max(1, int(settings.CODING_MAX_CONCURRENT_EXECUTIONS))
+        with _state_lock:
+            entry.enqueued_state = "ABORTED"
+            lease = entry.lease
+            if (
+                lease is not None
+                and lease.coordinator_epoch == _coordinator_epoch
+                and _active_leases.get(lease.lease_id) is lease
+                and lease.state in ("DELIVERING", "DELIVERED")
+            ):
+                _reclaim_lease_locked(
+                    lease,
+                    expected_states=("DELIVERING", "DELIVERED"),
+                    require_current_epoch=True,
+                )
+                _drain_waiters_locked(current_limit)
+        if not future.done():
+            future.cancel()
+        if isinstance(exc, TimeoutError):
+            raise HTTPException(
+                status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Code execution queue is currently busy. Please retry shortly.",
+                headers={"Retry-After": "5"},
+            ) from exc
+        raise
+    except StaleExecutionLeaseError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Execution coordinator reset before slot activation. Please retry.",
+            headers={"Retry-After": "1"},
+        ) from exc
+
+
+@asynccontextmanager
+async def _acquire_execution_slot(eval_root: Optional[Path] = None):
+    """
+    Acquire a single process-wide execution slot for compile + test-case execution.
+    Releases capacity only once subprocess/container termination is confirmed; otherwise
+    transfers ownership to the quarantine reaper.
+    """
+    if _IN_EXECUTION_SLOT.get():
+        raise RuntimeError("Nested execution slot acquisition is forbidden.")
+    lease = await _acquire_execution_slot_lease()
+    slot_ctx = _ExecutionSlotContext(lease=lease, eval_root=eval_root)
+    slot_token = _IN_EXECUTION_SLOT.set(True)
+    observer_token = register_execution_attempt_observer(slot_ctx.record_tracker)
+    try:
+        yield slot_ctx
+    finally:
+        reset_execution_attempt_observer(observer_token)
+        _IN_EXECUTION_SLOT.reset(slot_token)
+        unconfirmed_list = slot_ctx.all_unconfirmed_trackers()
+        if unconfirmed_list and not slot_ctx.ownership_transferred_to_reaper:
+            _quarantine_execution(
+                slot_ctx=slot_ctx,
+                lease=lease,
+                tracker=unconfirmed_list[0],
+                eval_root=eval_root,
+                all_trackers=unconfirmed_list,
+            )
+        elif not slot_ctx.ownership_transferred_to_reaper:
+            _release_lease(lease)
+
+
+def _try_acquire_in_process_submission_claim(submission_id: uuid.UUID) -> bool:
+    with _state_lock:
+        if submission_id in _active_submission_claims:
+            return False
+        _active_submission_claims.add(submission_id)
+        return True
+
+
+def _release_in_process_submission_claim(submission_id: uuid.UUID) -> None:
+    with _state_lock:
+        _active_submission_claims.discard(submission_id)
+
+
+def _is_submission_claimed_in_process(submission_id: uuid.UUID) -> bool:
+    with _state_lock:
+        return submission_id in _active_submission_claims
+
+
+def reset_execution_concurrency_guard(*, force: bool = False) -> None:
+    """
+    Reset waiter queue and advance coordinator epoch.
+    With `force=False`, refuses reset if active, quarantined, or waiting items exist.
+    With `force=True`, purges unaccepted waiter leases while PRESERVING active and
+    quarantined leases (and quarantine records) so occupied capacity is never lost.
+    """
+    global _coordinator_epoch
+    with _state_lock:
+        _reclaim_closed_loop_unaccepted_locked()
+        eligible_waiters = any(
+            w.enqueued_state == "WAITING" and not w.loop.is_closed()
+            for w in _waiters
+        )
+        if not force and (
+            _active_executions > 0
+            or _active_leases
+            or _quarantined_records
+            or eligible_waiters
+            or _active_submission_claims
+        ):
+            raise RuntimeError(
+                "Cannot reset execution concurrency guard while active, quarantined, "
+                "or queued executions remain."
+            )
+
+        _coordinator_epoch += 1
+
+        while _waiters:
+            entry = _waiters.popleft()
+            entry.enqueued_state = "ABORTED"
+            if not entry.loop.is_closed():
+                try:
+                    entry.loop.call_soon_threadsafe(_cancel_future_on_loop, entry.future)
+                except RuntimeError:
+                    pass
+
+        for lease in list(_active_leases.values()):
+            if lease.state in ("DELIVERING", "DELIVERED"):
+                _reclaim_lease_locked(
+                    lease,
+                    expected_states=("DELIVERING", "DELIVERED"),
+                    require_current_epoch=False,
+                )
+
+        _assert_invariants_locked()
+
+
+def get_execution_concurrency_snapshot() -> Dict[str, Any]:
+    """Return a consistent snapshot of coordinator slots, leases, and quarantine state."""
+    with _state_lock:
+        state_counts: Dict[str, int] = {}
+        for lease in _active_leases.values():
+            state_counts[lease.state] = state_counts.get(lease.state, 0) + 1
+        eligible_waiters = sum(
+            1 for w in _waiters if w.enqueued_state == "WAITING" and not w.loop.is_closed()
+        )
+        return {
+            "coordinator_epoch": _coordinator_epoch,
+            "active_executions": _active_executions,
+            "registered_leases": len(_active_leases),
+            "quarantined_count": len(_quarantined_records),
+            "waiting_count": eligible_waiters,
+            "active_submission_claims": len(_active_submission_claims),
+            "lease_states": state_counts,
+        }
 
 
 def _build_scrubbed_host_env(include_python_path: bool = False) -> Dict[str, str]:
@@ -1321,6 +1966,7 @@ async def execute_test_case(
 ) -> Dict[str, Any]:
     """Execute a single test case using the sandboxed CodeRunner lifecycle."""
     preflight = _preflight_execution_session(language, code)
+    slot_ctx_ref: Optional[_ExecutionSlotContext] = None
     try:
         if preflight.security_verdict:
             return _make_error_case_result(
@@ -1330,16 +1976,19 @@ async def execute_test_case(
                 input_data=input_data,
                 is_sample=is_sample,
             )
-        session = await _compile_and_prepare_session(preflight)
-        return await _execute_prepared_test_case(
-            session=session,
-            input_data=input_data,
-            expected_output=expected_output,
-            is_sample=is_sample,
-            time_limit_sec=time_limit_sec,
-        )
+        async with _acquire_execution_slot(eval_root=preflight.eval_root) as slot_ctx:
+            slot_ctx_ref = slot_ctx
+            session = await _compile_and_prepare_session(preflight)
+            return await _execute_prepared_test_case(
+                session=session,
+                input_data=input_data,
+                expected_output=expected_output,
+                is_sample=is_sample,
+                time_limit_sec=time_limit_sec,
+            )
     finally:
-        _cleanup_eval_root(preflight.eval_root)
+        if slot_ctx_ref is None or not slot_ctx_ref.ownership_transferred_to_reaper:
+            _cleanup_eval_root(preflight.eval_root)
 
 
 def _select_higher_priority_verdict(current_verdict: str, case_verdict: str) -> str:
@@ -1429,6 +2078,64 @@ async def _run_cases_with_session(
 # SUBMISSION EVALUATION PIPELINE
 # ============================================================================
 
+async def _recover_submission_status_failed(
+    db: AsyncSession,
+    submission_id: uuid.UUID,
+    original_exc: BaseException,
+) -> None:
+    """
+    Conditionally transition a submission back from 'running' to 'failed' without
+    ever overwriting a newer state (e.g. 'completed'). Shielded against cancellation
+    with a fresh AsyncSession fallback if the primary session cannot commit.
+    """
+    recovery_stmt = (
+        update(CodingSubmission)
+        .where(
+            CodingSubmission.id == submission_id,
+            CodingSubmission.status == "running",
+        )
+        .values(status="failed")
+    )
+    try:
+        with anyio.CancelScope(shield=True):
+            try:
+                await db.rollback()
+            except Exception as rb_exc:
+                logger.warning("Rollback before status recovery failed for %s: %s", submission_id, rb_exc)
+            await db.execute(recovery_stmt)
+            await db.commit()
+            return
+    except Exception as primary_exc:
+        logger.warning(
+            "Primary DB recovery failed for submission %s after %s: %s; trying fallback session.",
+            submission_id,
+            type(original_exc).__name__,
+            primary_exc,
+        )
+
+    try:
+        bind = db.get_bind()
+    except Exception:
+        bind = None
+    if bind is None:
+        logger.error("No DB bind available for fallback recovery of submission %s.", submission_id)
+        return
+
+    try:
+        async_bind = bind if isinstance(bind, AsyncEngine) else AsyncEngine(bind)
+        with anyio.CancelScope(shield=True):
+            async with AsyncSession(bind=async_bind, expire_on_commit=False) as fallback_db:
+                await fallback_db.execute(recovery_stmt)
+                await fallback_db.commit()
+    except Exception as fallback_exc:
+        logger.error(
+            "Fallback DB recovery failed for submission %s (original error %s): %s",
+            submission_id,
+            type(original_exc).__name__,
+            fallback_exc,
+        )
+
+
 async def evaluate_submission(
     db: AsyncSession,
     submission_id: uuid.UUID,
@@ -1437,10 +2144,10 @@ async def evaluate_submission(
 ) -> Dict[str, Any]:
     """
     Main evaluation pipeline:
-    1. Loads submission, question, and test cases & verifies ownership.
+    1. Loads submission, question, and test cases & verifies ownership and non-running state.
     2. Runs preflight (language support, isolated workspace, runner & Docker verification, security checks).
-    3. Transitions submission status to 'running' only after preflight succeeds.
-    4. Compiles once (Java/C++) and executes via CodeRunner; recovers status to 'failed' on errors.
+    3. Atomically claims submission ('running') in-process and via conditional DB UPDATE.
+    4. Acquires process-wide execution slot, compiles once, runs cases; recovers status to 'failed' safely.
     5. Persists outcome in coding_results and marks submission 'completed'.
     """
     stmt = (
@@ -1466,16 +2173,67 @@ async def evaluate_submission(
             detail="Access forbidden: You can only evaluate your own submissions.",
         )
 
+    if submission.status == "running" or _is_submission_claimed_in_process(submission_id):
+        raise HTTPException(
+            status_code=http_status.HTTP_409_CONFLICT,
+            detail="Submission evaluation is already in progress.",
+        )
+
     question = submission.question
     test_cases = question.test_cases if question else []
     test_cases = sorted(test_cases, key=lambda tc: tc.order_index)
 
-    # Preflight BEFORE transitioning submission status to 'running'
+    # Preflight BEFORE claiming / transitioning submission status to 'running'
     preflight = _preflight_execution_session(submission.language, submission.code)
+    claimed_in_process = False
+    slot_ctx_ref: Optional[_ExecutionSlotContext] = None
 
     try:
-        submission.status = "running"
+        if not _try_acquire_in_process_submission_claim(submission_id):
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail="Submission evaluation is already in progress.",
+            )
+        claimed_in_process = True
+
+        claim_conditions = [
+            CodingSubmission.id == submission_id,
+            CodingSubmission.status != "running",
+        ]
+        if user_id is not None:
+            claim_conditions.append(CodingSubmission.user_id == user_id)
+
+        claim_stmt = (
+            update(CodingSubmission)
+            .where(*claim_conditions)
+            .values(status="running")
+        )
+        claim_res = await db.execute(claim_stmt)
         await db.commit()
+
+        if claim_res.rowcount != 1:
+            check_res = await db.execute(
+                select(CodingSubmission.user_id, CodingSubmission.status).where(
+                    CodingSubmission.id == submission_id
+                )
+            )
+            current_row = check_res.first()
+            if current_row is None:
+                raise HTTPException(
+                    status_code=http_status.HTTP_404_NOT_FOUND,
+                    detail="Coding submission not found.",
+                )
+            if user_id is not None and current_row[0] != user_id:
+                raise HTTPException(
+                    status_code=http_status.HTTP_403_FORBIDDEN,
+                    detail="Access forbidden: You can only evaluate your own submissions.",
+                )
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail="Submission evaluation is already in progress.",
+            )
+
+        await db.refresh(submission, ["question", "result"])
 
         try:
             test_case_results: List[Dict[str, Any]] = []
@@ -1504,14 +2262,16 @@ async def evaluate_submission(
                 overall_verdict = "No Test Cases"
                 first_error_message = "No test cases found for this question."
             else:
-                session = await _compile_and_prepare_session(preflight)
-                test_case_results, overall_verdict, first_error_message = await _run_cases_with_session(
-                    session=session,
-                    cases=test_cases,
-                    time_limit_sec=time_limit_sec,
-                    include_hidden_io=False,
-                    stringify_case_ids=True,
-                )
+                async with _acquire_execution_slot(eval_root=preflight.eval_root) as slot_ctx:
+                    slot_ctx_ref = slot_ctx
+                    session = await _compile_and_prepare_session(preflight)
+                    test_case_results, overall_verdict, first_error_message = await _run_cases_with_session(
+                        session=session,
+                        cases=test_cases,
+                        time_limit_sec=time_limit_sec,
+                        include_hidden_io=False,
+                        stringify_case_ids=True,
+                    )
 
             total_test_cases = len(test_cases)
             passed_test_cases = sum(1 for r in test_case_results if r["passed"])
@@ -1548,19 +2308,14 @@ async def evaluate_submission(
             await db.refresh(submission, ["question", "result"])
 
             return format_submission_dict(submission)
-        except Exception as exc:
-            await db.rollback()
-            try:
-                rec_res = await db.execute(select(CodingSubmission).where(CodingSubmission.id == submission_id))
-                rec_sub = rec_res.scalar_one_or_none()
-                if rec_sub is not None:
-                    rec_sub.status = "failed"
-                    await db.commit()
-            except Exception as rec_exc:
-                logger.warning("Failed to mark submission %s as 'failed' after error %s: %s", submission_id, exc, rec_exc)
+        except BaseException as exc:
+            await _recover_submission_status_failed(db, submission_id, exc)
             raise
     finally:
-        _cleanup_eval_root(preflight.eval_root)
+        if claimed_in_process:
+            _release_in_process_submission_claim(submission_id)
+        if slot_ctx_ref is None or not slot_ctx_ref.ownership_transferred_to_reaper:
+            _cleanup_eval_root(preflight.eval_root)
 
 
 async def run_sample_code(
@@ -1614,6 +2369,7 @@ async def run_sample_code(
         }
 
     preflight = _preflight_execution_session(language, code)
+    slot_ctx_ref: Optional[_ExecutionSlotContext] = None
     try:
         if preflight.security_verdict:
             return {
@@ -1639,14 +2395,16 @@ async def run_sample_code(
                 ],
             }
 
-        session = await _compile_and_prepare_session(preflight)
-        results, overall_verdict, first_error = await _run_cases_with_session(
-            session=session,
-            cases=sample_cases,
-            time_limit_sec=time_limit_sec,
-            include_hidden_io=True,
-            stringify_case_ids=False,
-        )
+        async with _acquire_execution_slot(eval_root=preflight.eval_root) as slot_ctx:
+            slot_ctx_ref = slot_ctx
+            session = await _compile_and_prepare_session(preflight)
+            results, overall_verdict, first_error = await _run_cases_with_session(
+                session=session,
+                cases=sample_cases,
+                time_limit_sec=time_limit_sec,
+                include_hidden_io=True,
+                stringify_case_ids=False,
+            )
 
         passed_count = sum(1 for r in results if r["passed"])
         max_time = max((r["execution_time_ms"] for r in results), default=0.0)
@@ -1660,4 +2418,5 @@ async def run_sample_code(
             "test_cases": results,
         }
     finally:
-        _cleanup_eval_root(preflight.eval_root)
+        if slot_ctx_ref is None or not slot_ctx_ref.ownership_transferred_to_reaper:
+            _cleanup_eval_root(preflight.eval_root)
