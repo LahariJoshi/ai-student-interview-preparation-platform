@@ -1,4 +1,5 @@
-from typing import Any, Dict
+import math
+from typing import Any, Dict, Optional
 
 from app.modules.ats.services.formatting_analyzer import analyze_formatting
 from app.modules.ats.services.skill_matcher import calculate_skill_match
@@ -14,6 +15,8 @@ from app.modules.resume.services.metrics_detector import detect_metrics
 def calculate_ats_score(
     resume_text: str,
     job_description: str,
+    *,
+    contact_metadata: Optional[Dict[str, bool]] = None,
 ) -> Dict[str, Any]:
     """
     Calculate the combined ATS score using:
@@ -35,7 +38,7 @@ def calculate_ats_score(
     # --------------------------------------------------
 
     sections = detect_sections(resume_text)
-    contact = detect_contact(resume_text)
+    contact = detect_contact(resume_text, contact_metadata=contact_metadata)
     length_analysis = analyze_resume_length(resume_text)
 
     # --------------------------------------------------
@@ -62,11 +65,15 @@ def calculate_ats_score(
         job_description=job_description,
     )
 
-    keyword_match_score = float(
-        skill_match_result.get(
-            "keyword_match_score",
-            0.0,
-        )
+    keyword_match_mode = skill_match_result.get(
+        "keyword_match_mode",
+        "taxonomy",
+    )
+    raw_keyword_match_score = skill_match_result.get("keyword_match_score")
+    keyword_match_score = (
+        float(raw_keyword_match_score)
+        if raw_keyword_match_score is not None
+        else None
     )
 
     # --------------------------------------------------
@@ -111,33 +118,47 @@ def calculate_ats_score(
         action_impact_score / 10.0
     ) * 100.0
 
+    def _finite_pct(val: float) -> float:
+        if not math.isfinite(val):
+            return 0.0
+        return max(0.0, min(100.0, val))
+
+    formatting_score = _finite_pct(formatting_score)
+    semantic_score = _finite_pct(semantic_score)
+    action_impact_score_100 = _finite_pct(action_impact_score_100)
+
     # --------------------------------------------------
     # 6. Final ATS score
     # --------------------------------------------------
 
-    final_score = (
-        (formatting_score * 0.25)
-        + (keyword_match_score * 0.35)
-        + (semantic_score * 0.25)
-        + (action_impact_score_100 * 0.15)
-    )
-
-    final_score = max(
-        0.0,
-        min(100.0, final_score),
-    )
+    if keyword_match_mode == "insufficient_jd_signal" or keyword_match_score is None:
+        analysis_status = "insufficient_jd_signal"
+        keyword_match_score = None
+        final_ats_score = None
+    else:
+        analysis_status = "completed"
+        keyword_match_score = _finite_pct(keyword_match_score)
+        final_score = (
+            (formatting_score * 0.25)
+            + (keyword_match_score * 0.35)
+            + (semantic_score * 0.25)
+            + (action_impact_score_100 * 0.15)
+        )
+        final_ats_score = round(_finite_pct(final_score), 2)
 
     return {
-        "ats_score": round(final_score, 2),
+        "analysis_status": analysis_status,
+        "ats_score": final_ats_score,
 
         "component_scores": {
             "formatting_score": round(
                 formatting_score,
                 2,
             ),
-            "keyword_match_score": round(
-                keyword_match_score,
-                2,
+            "keyword_match_score": (
+                round(keyword_match_score, 2)
+                if keyword_match_score is not None
+                else None
             ),
             "semantic_score": round(
                 semantic_score,
@@ -159,6 +180,25 @@ def calculate_ats_score(
                 2,
             ),
         },
+
+        "keyword_match_mode": skill_match_result.get(
+            "keyword_match_mode",
+            "taxonomy",
+        ),
+
+        "has_recognized_jd_skills": skill_match_result.get(
+            "has_recognized_jd_skills",
+            True,
+        ),
+
+        "insufficient_jd_reason": skill_match_result.get(
+            "insufficient_jd_reason",
+        ),
+
+        "jd_skill_tiers": skill_match_result.get(
+            "jd_skill_tiers",
+            {},
+        ),
 
         "matched_skills": skill_match_result.get(
             "matched_skills",

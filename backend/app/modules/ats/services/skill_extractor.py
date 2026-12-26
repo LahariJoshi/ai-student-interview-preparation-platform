@@ -146,7 +146,7 @@ ATS_SKILL_TAXONOMY = {
 }
 
 import re
-from typing import Dict, List
+from typing import Dict, List, Tuple
 
 
 def normalize_text(text: str) -> str:
@@ -159,13 +159,142 @@ def normalize_text(text: str) -> str:
     return text.strip()
 
 
+# Additional searchable aliases per taxonomy category so synonymous phrases
+# are detected reliably and mapped cleanly in skill_matcher.py.
+_CATEGORY_ALIAS_MAP: Dict[str, List[Tuple[str, str]]] = {
+    "programming_languages": [
+        ("c++", "c++"),
+        ("c#", "c#"),
+        ("csharp", "c#"),
+        ("c-sharp", "c#"),
+        ("java script", "javascript"),
+        ("js", "javascript"),
+        ("type script", "typescript"),
+        ("golang", "golang"),
+    ],
+    "web_technologies": [
+        ("reactjs", "react.js"),
+        ("react js", "react.js"),
+        ("nextjs", "next.js"),
+        ("next js", "next.js"),
+        ("node js", "node.js"),
+        ("expressjs", "express.js"),
+        ("express js", "express.js"),
+        ("rest", "rest api"),
+        ("rest apis", "rest api"),
+        ("restful apis", "restful api"),
+    ],
+    "ai_ml": [
+        ("ai", "artificial intelligence"),
+        ("ml", "machine learning"),
+        ("large language model", "large language models"),
+    ],
+    "databases": [
+        ("postgres", "postgres"),
+    ],
+    "cloud_devops": [
+        ("google cloud platform", "google cloud"),
+        ("cicd", "ci/cd"),
+        ("ci cd", "ci/cd"),
+    ],
+    "tools_platforms": [
+        ("vscode", "vs code"),
+    ],
+    "core_cs": [
+        ("dsa", "data structures and algorithms"),
+        ("object-oriented programming", "object oriented programming"),
+    ],
+}
+
+_PROSE_GO_BEFORE = re.compile(
+    r"(?:\b(?:to|will|can|could|may|might|must|should|would|shall|we|you|they|let's|lets|ready\s+to|on\s+the)\s+)$",
+    re.IGNORECASE,
+)
+_PROSE_GO_AFTER = re.compile(
+    r"^(?:\s+(?:to|through|ahead|for|with|on|live|out|up|down|back|into|over|around|far|fast|wrong)\b)",
+    re.IGNORECASE,
+)
+
+
+def _match_skill_token(raw_text: str, normalized_text: str, token: str) -> bool:
+    """
+    Boundary-safe token matcher handling special symbols (C++, C#, .js)
+    and avoiding common English/prosaic false positives for short names (C, Go, R).
+    """
+    norm_token = normalize_text(token)
+
+    if norm_token == "c":
+        # Match standalone 'c' or 'c/c++', but never inside 'c++', 'c#', 'objective-c', or '.c'
+        return bool(re.search(r"(?<![\w+#.-])c(?![\w+#.])", normalized_text))
+
+    if norm_token == "c++":
+        return bool(re.search(r"(?<!\w)c\+\+(?:\d{2})?(?![a-zA-Z_+#])", normalized_text))
+
+    if norm_token == "c#":
+        return bool(re.search(r"(?<!\w)c\#(?!\w)", normalized_text))
+
+    if norm_token == "r":
+        # Match uppercase standalone R (avoiding 'R&D', 'R/W') or explicit 'r programming'/'r language'
+        if re.search(r"(?<![.\w/&])R(?![.\w/&])", raw_text):
+            return True
+        return bool(re.search(r"(?<!\w)(?:r programming|r language|rstudio)(?!\w)", normalized_text))
+
+    if norm_token == "go":
+        # Check raw text so capitalized 'Go' or technical list punctuation counts,
+        # while lowercase English prose ('ready to go', 'go through') is excluded.
+        for match in re.finditer(r"(?<!\w)go(?!\w)", raw_text, re.IGNORECASE):
+            matched_word = match.group(0)
+            prefix = raw_text[max(0, match.start() - 20):match.start()]
+            suffix = raw_text[match.end():min(len(raw_text), match.end() + 20)]
+            if _PROSE_GO_BEFORE.search(prefix) or _PROSE_GO_AFTER.search(suffix):
+                continue
+            if matched_word == "Go" or re.search(r"(?:^|[,/|(\n:])\s*$", prefix) or re.match(r"^\s*(?:[,/|)\n:]|$)", suffix):
+                return True
+        return False
+
+    if norm_token == "js":
+        return bool(re.search(r"(?<![.\w#])js(?![.\w])", normalized_text))
+
+    pattern = rf"(?<!\w){re.escape(norm_token)}(?!\w)"
+    return bool(re.search(pattern, normalized_text))
+
+
+_TAXONOMY_CANONICAL: Dict[str, str] = {
+    "golang": "go",
+    "react.js": "react",
+    "nodejs": "node.js",
+    "express": "express.js",
+    "restful api": "rest api",
+    "sklearn": "scikit-learn",
+    "postgres": "postgresql",
+    "amazon web services": "aws",
+    "microsoft azure": "azure",
+    "google cloud": "gcp",
+    "vs code": "vs code",
+    "visual studio code": "vs code",
+    "jupyter": "jupyter notebook",
+    "oop": "object oriented programming",
+    "dbms": "database management systems",
+    "problem-solving": "problem solving",
+    "nlp": "natural language processing",
+    "llm": "large language models",
+}
+
+
 def extract_skills(text: str) -> Dict[str, List[str]]:
     """
     Extract known skills from text and organize them
     according to the ATS skill taxonomy.
     """
+    if not text or not text.strip():
+        return {category: [] for category in ATS_SKILL_TAXONOMY}
 
     normalized_text = normalize_text(text)
+    core_cs_text_without_dsa = re.sub(
+        r"(?<!\w)data structures and algorithms(?!\w)",
+        " ",
+        normalized_text,
+    )
 
     extracted_skills: Dict[str, List[str]] = {
         category: []
@@ -173,14 +302,26 @@ def extract_skills(text: str) -> Dict[str, List[str]]:
     }
 
     for category, skills in ATS_SKILL_TAXONOMY.items():
+        seen_in_category = set()
         for skill in skills:
-            normalized_skill = normalize_text(skill)
+            search_norm = (
+                core_cs_text_without_dsa
+                if category == "core_cs" and skill in ("data structures", "algorithms")
+                else normalized_text
+            )
+            if _match_skill_token(text, search_norm, skill):
+                canonical_skill = _TAXONOMY_CANONICAL.get(skill, skill)
+                if canonical_skill not in seen_in_category:
+                    seen_in_category.add(canonical_skill)
+                    extracted_skills[category].append(canonical_skill)
 
-            # Escape special regex characters such as +, ., / etc.
-            pattern = rf"(?<!\w){re.escape(normalized_skill)}(?!\w)"
-
-            if re.search(pattern, normalized_text):
-                extracted_skills[category].append(skill)
+        for alias_token, mapped_taxonomy_skill in _CATEGORY_ALIAS_MAP.get(category, []):
+            canonical_skill = _TAXONOMY_CANONICAL.get(mapped_taxonomy_skill, mapped_taxonomy_skill)
+            if canonical_skill not in seen_in_category and _match_skill_token(
+                text, normalized_text, alias_token
+            ):
+                seen_in_category.add(canonical_skill)
+                extracted_skills[category].append(canonical_skill)
 
     return extracted_skills
 

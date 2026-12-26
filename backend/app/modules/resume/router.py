@@ -8,6 +8,7 @@ from fastapi import (
     APIRouter,
     Depends,
     HTTPException,
+    Query,
     Response,
     status,
     UploadFile,
@@ -36,9 +37,25 @@ from app.modules.resume.schemas import (
     MessageResponse,
 )
 
-from app.modules.resume.services.pdf_extractor import extract_text_from_pdf
+from app.modules.resume.services.pdf_extractor import (
+    extract_pdf_contact_metadata,
+    extract_pdf_text_and_metadata,
+    extract_text_from_pdf,
+)
 from app.modules.resume.services.docx_extractor import extract_text_from_docx
 from app.modules.resume.services.resume_analyzer import analyze_resume
+from app.modules.resume.services.quality_v2 import analyze_resume_hybrid
+from app.modules.resume.services.ollama_concurrency import DuplicateResumeAnalysisError
+from app.modules.resume.services.document_verifier import (
+    VERIFICATION_STATUS_VERIFIED,
+    VERIFICATION_STATUS_REJECTED,
+    VERIFICATION_STATUS_NEEDS_REVIEW,
+    VERIFICATION_STATUS_PENDING,
+    check_file_integrity,
+    extract_contact_metadata_from_verification,
+    resolve_resume_contact_metadata,
+    verify_resume_document,
+)
 
 
 router = APIRouter(prefix="/resume", tags=["Resume"])
@@ -80,6 +97,69 @@ def sanitize_filename(filename: str) -> str:
     )
 
     return clean_name or "uploaded_resume.pdf"
+
+
+async def ensure_resume_ready_for_analysis(
+    resume: Resume,
+    db: AsyncSession,
+    *,
+    ats_context: bool = False,
+) -> None:
+    """
+    Enforce text extraction and resume document verification before any analysis.
+    Lazily verifies legacy records that completed extraction prior to Migration 009.
+    """
+    if resume.extraction_status != "completed" or not resume.raw_text:
+        detail = (
+            "Resume text has not been extracted yet. Please extract the resume text first."
+            if ats_context
+            else "Resume text has not been extracted yet. Call POST /resume/{resume_id}/extract-text first."
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=detail,
+        )
+
+    if (
+        resume.verification_status == VERIFICATION_STATUS_PENDING
+        and resume.verification_details_json is None
+    ):
+        lazy_contact_meta = None
+        if resume.mime_type == "application/pdf" and resume.file_path and os.path.isfile(resume.file_path):
+            try:
+                lazy_contact_meta = extract_pdf_contact_metadata(resume.file_path)
+            except Exception:
+                lazy_contact_meta = None
+        verification = verify_resume_document(
+            resume.raw_text,
+            contact_metadata=lazy_contact_meta,
+        )
+        resume.verification_status = verification["verification_status"]
+        resume.verification_details_json = verification
+        await db.commit()
+        await db.refresh(resume)
+
+    if resume.verification_status == VERIFICATION_STATUS_REJECTED:
+        details = resume.verification_details_json or {}
+        reason = details.get("reason") or "Document failed resume verification."
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Document verification rejected: {reason}",
+        )
+
+    if resume.verification_status == VERIFICATION_STATUS_NEEDS_REVIEW:
+        details = resume.verification_details_json or {}
+        reason = details.get("reason") or "Document requires review before analysis."
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Document verification needs review: {reason}",
+        )
+
+    if resume.verification_status != VERIFICATION_STATUS_VERIFIED:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Resume must pass document verification before analysis.",
+        )
 
 
 def set_no_cache_headers(response: Response) -> None:
@@ -429,12 +509,26 @@ async def extract_resume_text(
             )
 
     try:
-
-        if resume.mime_type == "application/pdf":
-
-            extracted_text = extract_text_from_pdf(
-                resume.file_path
+        file_error = check_file_integrity(file_path_to_use, resume.mime_type)
+        if file_error:
+            verification = verify_resume_document(None, file_error=file_error)
+            if not resume.raw_text:
+                resume.extraction_status = (
+                    "failed_empty" if verification["document_classification"] == "empty_document" else "failed"
+                )
+            resume.verification_status = verification["verification_status"]
+            resume.verification_details_json = verification
+            await db.commit()
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=file_error,
             )
+
+        contact_metadata = None
+        if resume.mime_type == "application/pdf":
+            pdf_payload = extract_pdf_text_and_metadata(file_path_to_use)
+            extracted_text = pdf_payload["raw_text"]
+            contact_metadata = pdf_payload["contact_metadata"]
 
         elif resume.mime_type == (
             "application/"
@@ -442,7 +536,7 @@ async def extract_resume_text(
         ):
 
             extracted_text = extract_text_from_docx(
-                resume.file_path
+                file_path_to_use
             )
 
         else:
@@ -453,11 +547,14 @@ async def extract_resume_text(
 
         # Check extracted text
         if not extracted_text.strip():
-
-            resume.extraction_status = "failed_empty"
-            resume.raw_text = None
-            resume.character_count = 0
-            resume.word_count = 0
+            verification = verify_resume_document("")
+            if not resume.raw_text:
+                resume.extraction_status = "failed_empty"
+                resume.raw_text = None
+                resume.character_count = 0
+                resume.word_count = 0
+            resume.verification_status = verification["verification_status"]
+            resume.verification_details_json = verification
 
             await db.commit()
 
@@ -469,12 +566,26 @@ async def extract_resume_text(
                 ),
             )
 
-        # Save extraction results
-        resume.raw_text = extracted_text
-        resume.character_count = len(extracted_text)
-        resume.word_count = len(extracted_text.split())
-        resume.extraction_status = "completed"
-        resume.extracted_at = datetime.now(timezone.utc)
+        # Verify extracted resume content before marking ready for analysis
+        verification = verify_resume_document(
+            extracted_text,
+            contact_metadata=contact_metadata,
+        )
+
+        # Save extraction and verification results (preserve prior valid text/analysis if rejected?
+        # On a newly uploaded document raw_text is None; if re-extracting an already verified resume
+        # yields a rejected/corrupted doc, preserve prior raw_text and analysis while recording status.)
+        if verification["verification_status"] == VERIFICATION_STATUS_REJECTED and resume.raw_text:
+            resume.verification_status = verification["verification_status"]
+            resume.verification_details_json = verification
+        else:
+            resume.raw_text = extracted_text
+            resume.character_count = len(extracted_text)
+            resume.word_count = len(extracted_text.split())
+            resume.extraction_status = "completed"
+            resume.extracted_at = datetime.now(timezone.utc)
+            resume.verification_status = verification["verification_status"]
+            resume.verification_details_json = verification
 
         await db.commit()
         await db.refresh(resume)
@@ -486,7 +597,11 @@ async def extract_resume_text(
 
     except Exception:
 
-        resume.extraction_status = "failed"
+        if not resume.raw_text:
+            resume.extraction_status = "failed"
+        verification = verify_resume_document(None, file_error="Failed to parse document structure.")
+        resume.verification_status = verification["verification_status"]
+        resume.verification_details_json = verification
 
         await db.commit()
 
@@ -494,6 +609,59 @@ async def extract_resume_text(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail="Failed to extract text from the resume.",
         )
+
+
+@router.post(
+    "/{resume_id}/verify",
+    response_model=ResumeOut,
+)
+async def verify_resume_endpoint(
+    resume_id: uuid.UUID,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
+):
+    """Run or refresh document verification on an extracted resume."""
+    set_no_cache_headers(response)
+    result = await db.execute(
+        select(Resume).where(
+            Resume.id == resume_id,
+            Resume.user_id == current_user.id,
+        )
+    )
+    resume = result.scalar_one_or_none()
+    if not resume:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Resume not found or access unauthorized.",
+        )
+
+    if resume.extraction_status != "completed" or not resume.raw_text:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Resume text has not been extracted yet. Call POST /resume/{resume_id}/extract-text first.",
+        )
+
+    contact_metadata = extract_contact_metadata_from_verification(resume.verification_details_json)
+    if (
+        resume.mime_type == "application/pdf"
+        and resume.file_path
+        and os.path.isfile(resume.file_path)
+    ):
+        try:
+            contact_metadata = extract_pdf_contact_metadata(resume.file_path)
+        except Exception:
+            pass
+
+    verification = verify_resume_document(
+        resume.raw_text,
+        contact_metadata=contact_metadata,
+    )
+    resume.verification_status = verification["verification_status"]
+    resume.verification_details_json = verification
+    await db.commit()
+    await db.refresh(resume)
+    return resume
 
 
 # ============================================================================
@@ -537,18 +705,18 @@ async def get_resume_text(
 )
 async def analyze_resume_endpoint(
     resume_id: uuid.UUID,
+    response: Response,
+    model: str | None = Query(default=None, description="Optional Ollama candidate model (qwen3:4b or gemma3:4b)"),
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Run deterministic M3 + M4 resume analysis.
+    Run Hybrid AI Resume Quality v2.0 analysis (deterministic + PII-redacted Ollama + evidence validation).
 
-    Requires text extraction to be completed.
-
-    The analysis record is upserted:
-        - create if no analysis exists
-        - update if analysis already exists
+    Requires text extraction and document verification to be completed.
+    The analysis record is upserted per resume_id with compact latest-5 history snapshots.
     """
+    set_no_cache_headers(response)
 
     # 1. Find resume and verify ownership
     result = await db.execute(
@@ -566,133 +734,72 @@ async def analyze_resume_endpoint(
             detail="Resume not found or access unauthorized.",
         )
 
-    # 2. Require extraction
-    if (
-        resume.extraction_status != "completed"
-        or not resume.raw_text
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "Resume text has not been extracted yet. "
-                "Call POST /resume/{resume_id}/extract-text first."
-            ),
-        )
+    # 2. Require extraction & document verification
+    await ensure_resume_ready_for_analysis(resume, db, ats_context=False)
 
-    # 3. Run M3 + M4 analysis
-    try:
-
-        analysis_result = analyze_resume(
-            raw_text=resume.raw_text,
-            word_count=resume.word_count or 0,
-            character_count=resume.character_count or 0,
-        )
-
-    except Exception as exc:
-
-        # Keep the original exception internally available during
-        # development while returning a safe API message.
-        raise HTTPException(
-            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail="Resume analysis failed due to an internal error.",
-        ) from exc
-
-    # 4. Check whether an analysis already exists
+    # 3. Check whether an existing analysis record exists (for compact history preservation)
     existing_result = await db.execute(
         select(ResumeAnalysis).where(
             ResumeAnalysis.resume_id == resume_id
         )
     )
-
     analysis = existing_result.scalar_one_or_none()
 
+    # 4. Run Hybrid AI Quality v2.0 analysis
+    contact_metadata = resolve_resume_contact_metadata(
+        mime_type=resume.mime_type,
+        file_path=resume.file_path,
+        verification_details=resume.verification_details_json,
+    )
+    try:
+        analysis_result = await analyze_resume_hybrid(
+            resume_id=str(resume.id),
+            raw_text=resume.raw_text,
+            word_count=resume.word_count or 0,
+            character_count=resume.character_count or 0,
+            preferred_model=model,
+            existing_quality_details=analysis.quality_details_json if analysis else None,
+            contact_metadata=contact_metadata,
+        )
+    except DuplicateResumeAnalysisError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Resume analysis failed due to an internal error.",
+        ) from exc
+
     # ========================================================================
-    # UPDATE EXISTING ANALYSIS
+    # UPDATE OR CREATE ANALYSIS
     # ========================================================================
 
     if analysis:
-
         analysis.analysis_status = "completed"
-
-        # Final score = M4 advanced score
-        analysis.quality_score = analysis_result[
-            "quality_score"
-        ]
-
-        analysis.sections_json = analysis_result[
-            "sections"
-        ]
-
-        analysis.skills_json = analysis_result[
-            "skills"
-        ]
-
-        analysis.gaps_json = analysis_result[
-            "gaps"
-        ]
-
-        # Store both M3 and M4 breakdowns
-        analysis.quality_details_json = {
-            "m3_structural": analysis_result[
-                "quality_details"
-            ],
-            "m4_advanced": analysis_result[
-                "advanced_quality_details"
-            ],
-        }
-
-        analysis.analyzed_at = analysis_result[
-            "analyzed_at"
-        ]
-
-    # ========================================================================
-    # CREATE NEW ANALYSIS
-    # ========================================================================
-
+        analysis.quality_score = analysis_result["quality_score"]
+        analysis.sections_json = analysis_result["sections"]
+        analysis.skills_json = analysis_result["skills"]
+        analysis.gaps_json = analysis_result["gaps"]
+        analysis.quality_details_json = analysis_result["quality_details_json"]
+        analysis.analyzed_at = analysis_result["analyzed_at"]
     else:
-
         analysis = ResumeAnalysis(
             resume_id=resume_id,
             user_id=current_user.id,
             analysis_status="completed",
-
-            # Final score = M4 score
-            quality_score=analysis_result[
-                "quality_score"
-            ],
-
-            sections_json=analysis_result[
-                "sections"
-            ],
-
-            skills_json=analysis_result[
-                "skills"
-            ],
-
-            gaps_json=analysis_result[
-                "gaps"
-            ],
-
-            # Store both M3 and M4 breakdowns
-            quality_details_json={
-                "m3_structural": analysis_result[
-                    "quality_details"
-                ],
-                "m4_advanced": analysis_result[
-                    "advanced_quality_details"
-                ],
-            },
-
-            analyzed_at=analysis_result[
-                "analyzed_at"
-            ],
+            quality_score=analysis_result["quality_score"],
+            sections_json=analysis_result["sections"],
+            skills_json=analysis_result["skills"],
+            gaps_json=analysis_result["gaps"],
+            quality_details_json=analysis_result["quality_details_json"],
+            analyzed_at=analysis_result["analyzed_at"],
         )
-
         db.add(analysis)
 
     # 5. Persist
     await db.commit()
-
     await db.refresh(analysis)
 
     return analysis
@@ -732,12 +839,14 @@ async def get_latest_resume_analysis(
 )
 async def get_resume_analysis(
     resume_id: uuid.UUID,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
-    Retrieve the stored M3 + M4 analysis for a resume.
+    Retrieve the stored Resume Quality analysis for a resume.
     """
+    set_no_cache_headers(response)
 
     # 1. Verify resume ownership
     resume_result = await db.execute(

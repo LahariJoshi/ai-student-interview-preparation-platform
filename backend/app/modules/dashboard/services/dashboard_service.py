@@ -14,6 +14,7 @@ from app.db.models.coding import (
 )
 from app.db.models.interview import InterviewSession
 from app.db.models.ats_analysis import ATSAnalysis
+from app.db.models.resume import Resume
 from app.db.models.resume_analysis import ResumeAnalysis
 from app.modules.dashboard.schemas import (
     MetricSummaryOut,
@@ -37,6 +38,19 @@ def ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
     return dt.astimezone(timezone.utc)
 
 
+def _is_valid_ats_for_readiness(analysis: ATSAnalysis) -> bool:
+    """Exclude insufficient-signal or unscored ATS analyses from dashboard readiness."""
+    if analysis.analysis_status != "completed" or analysis.ats_score is None:
+        return False
+    jd_req = analysis.jd_requirements_json if isinstance(analysis.jd_requirements_json, dict) else {}
+    details = analysis.analysis_details_json if isinstance(analysis.analysis_details_json, dict) else {}
+    if jd_req.get("keyword_match_mode") == "insufficient_jd_signal":
+        return False
+    if details.get("keyword_match_mode") == "insufficient_jd_signal":
+        return False
+    return True
+
+
 async def get_dashboard_overview(
     db: AsyncSession,
     user_id: uuid.UUID,
@@ -48,24 +62,32 @@ async def get_dashboard_overview(
     now = datetime.now(timezone.utc)
 
     # =========================================================================
-    # 1. ATS METRIC (Latest Analysis)
+    # 1. ATS METRIC & RESUME QUALITY (Kept Strictly Separate)
     # =========================================================================
     ats_score: Optional[float] = None
     ats_source: Optional[str] = None
+    resume_quality_score: Optional[float] = None
     ats_records_for_history: List[Dict[str, Any]] = []
 
-    # Query latest ATS analysis against target job description
+    # Query latest valid ATS analysis against target job description
     ats_stmt = (
         select(ATSAnalysis)
+        .join(Resume, ATSAnalysis.resume_id == Resume.id)
         .where(
             ATSAnalysis.user_id == user_id,
+            Resume.user_id == user_id,
+            Resume.verification_status != "rejected",
             ATSAnalysis.analysis_status == "completed",
+            ATSAnalysis.ats_score.is_not(None),
         )
         .order_by(ATSAnalysis.created_at.desc())
-        .limit(10)
+        .limit(50)
     )
     ats_res = await db.execute(ats_stmt)
-    ats_list = ats_res.scalars().all()
+    ats_list = [
+        item for item in ats_res.scalars().all()
+        if _is_valid_ats_for_readiness(item)
+    ][:10]
 
     if ats_list:
         latest_ats = ats_list[0]
@@ -83,36 +105,39 @@ async def get_dashboard_overview(
                 "status": "Completed" if (item.ats_score or 0.0) >= 70.0 else "Needs Review",
                 "link": "/ats",
             })
-    else:
-        # Fallback check for structural resume analysis if no job-specific ATS exists
-        resume_stmt = (
-            select(ResumeAnalysis)
-            .where(
-                ResumeAnalysis.user_id == user_id,
-                ResumeAnalysis.analysis_status == "completed",
-            )
-            .order_by(ResumeAnalysis.created_at.desc())
-            .limit(10)
+
+    # Query valid Resume Quality analyses separately (never combined into ats_score)
+    resume_stmt = (
+        select(ResumeAnalysis)
+        .join(Resume, ResumeAnalysis.resume_id == Resume.id)
+        .where(
+            ResumeAnalysis.user_id == user_id,
+            Resume.user_id == user_id,
+            Resume.verification_status != "rejected",
+            ResumeAnalysis.analysis_status == "completed",
+            ResumeAnalysis.quality_score.is_not(None),
         )
-        resume_res = await db.execute(resume_stmt)
-        resume_list = resume_res.scalars().all()
+        .order_by(ResumeAnalysis.created_at.desc())
+        .limit(10)
+    )
+    resume_res = await db.execute(resume_stmt)
+    resume_list = resume_res.scalars().all()
 
-        if resume_list:
-            latest_resume = resume_list[0]
-            if latest_resume.quality_score is not None:
-                ats_score = round(latest_resume.quality_score, 1)
-                ats_source = "resume_analysis"
+    if resume_list:
+        latest_resume = resume_list[0]
+        if latest_resume.quality_score is not None:
+            resume_quality_score = round(latest_resume.quality_score, 1)
 
-            for item in resume_list:
-                ats_records_for_history.append({
-                    "id": str(item.id),
-                    "type": "ATS Analysis",
-                    "title": "Resume Structural Quality",
-                    "datetime": ensure_utc(item.created_at),
-                    "score": round(item.quality_score or 0.0, 1),
-                    "status": "Completed" if (item.quality_score or 0.0) >= 70.0 else "Needs Review",
-                    "link": "/resume",
-                })
+        for item in resume_list:
+            ats_records_for_history.append({
+                "id": str(item.id),
+                "type": "Resume Quality",
+                "title": "Resume Quality Evaluation",
+                "datetime": ensure_utc(item.analyzed_at or item.updated_at or item.created_at),
+                "score": round(item.quality_score or 0.0, 1),
+                "status": "Completed" if (item.quality_score or 0.0) >= 70.0 else "Needs Review",
+                "link": "/resume",
+            })
 
     # =========================================================================
     # 2. CODING METRICS & SUBMISSIONS
@@ -221,6 +246,7 @@ async def get_dashboard_overview(
     metrics_out = MetricSummaryOut(
         ats_score=ats_score,
         ats_source=ats_source,
+        resume_quality_score=resume_quality_score,
         coding_solved=coding_solved,
         coding_total=coding_total,
         coding_attempted=coding_attempted,

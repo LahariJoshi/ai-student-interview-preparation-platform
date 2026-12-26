@@ -2,7 +2,7 @@ import asyncio
 from uuid import UUID
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
@@ -29,6 +29,12 @@ from app.modules.ats.services.semantic_analyzer import (
 from app.modules.ats.services.ats_analyzer import (
     calculate_ats_score,
 )
+from app.modules.ats.services.hybrid_ats_analyzer import (
+    calculate_hybrid_ats_score,
+)
+from app.modules.resume.router import ensure_resume_ready_for_analysis
+from app.modules.resume.services.document_verifier import resolve_resume_contact_metadata
+from app.modules.resume.services.ollama_concurrency import DuplicateResumeAnalysisError
 
 router = APIRouter(
     prefix="/ats",
@@ -190,12 +196,8 @@ async def analyze_semantic_similarity(
             detail="Resume not found or access unauthorized.",
         )
 
-    # Make sure resume text is available
-    if not resume.raw_text:
-        raise HTTPException(
-            status_code=400,
-            detail="Resume text has not been extracted yet.",
-        )
+    # Make sure resume text is extracted and verified
+    await ensure_resume_ready_for_analysis(resume, db, ats_context=True)
 
     # Get the selected job description
     jd_result = await db.execute(
@@ -230,9 +232,11 @@ async def analyze_semantic_similarity(
 @router.post("/analyze")
 async def analyze_ats(
     request: SemanticAnalysisRequest,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _set_no_cache_headers(response)
     # 1. Get the selected resume
     resume_result = await db.execute(
         select(Resume).where(
@@ -249,18 +253,8 @@ async def analyze_ats(
             detail="Resume not found or access unauthorized.",
         )
 
-    # 2. Make sure resume text exists
-    if (
-        resume.extraction_status != "completed"
-        or not resume.raw_text
-    ):
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=(
-                "Resume text has not been extracted yet. "
-                "Please extract the resume text first."
-            ),
-        )
+    # 2. Make sure resume text exists and document is verified
+    await ensure_resume_ready_for_analysis(resume, db, ats_context=True)
 
     # 3. Get the selected job description
     jd_result = await db.execute(
@@ -278,14 +272,25 @@ async def analyze_ats(
             detail="Job description not found or access unauthorized.",
         )
 
-    # 4. Run complete ATS analysis in worker thread to prevent event-loop blocking
+    # 4. Run Hybrid ATS v2.0 analysis
+    contact_metadata = resolve_resume_contact_metadata(
+        mime_type=resume.mime_type,
+        file_path=resume.file_path,
+        verification_details=resume.verification_details_json,
+    )
     try:
-        result = await asyncio.to_thread(
-            calculate_ats_score,
+        result = await calculate_hybrid_ats_score(
+            resume_id=str(resume.id),
             resume_text=resume.raw_text,
             job_description=job_description.description_text,
+            preferred_model=request.model,
+            contact_metadata=contact_metadata,
         )
-
+    except DuplicateResumeAnalysisError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=str(exc),
+        ) from exc
     except ValueError as exc:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
@@ -297,7 +302,12 @@ async def analyze_ats(
         user_id=current_user.id,
         resume_id=resume.id,
         job_description_id=job_description.id,
-        analysis_status="completed",
+        analysis_status=result.get(
+            "analysis_status",
+            "insufficient_jd_signal"
+            if result.get("keyword_match_mode") == "insufficient_jd_signal"
+            else "completed",
+        ),
 
         ats_score=result["ats_score"],
 
@@ -327,6 +337,9 @@ async def analyze_ats(
 
         jd_requirements_json={
             "skills": result["jd_skills"],
+            "keyword_match_mode": result.get("keyword_match_mode", "taxonomy"),
+            "has_recognized_jd_skills": result.get("has_recognized_jd_skills", True),
+            "jd_skill_tiers": result.get("jd_skill_tiers", {}),
         },
 
         analysis_details_json=result,
@@ -340,34 +353,75 @@ async def analyze_ats(
     await db.refresh(analysis)
 
     # 6. Return ATS result
+    return _serialize_ats_analysis(analysis)
+
+
+def _extract_keyword_match_meta(analysis: ATSAnalysis) -> tuple[str, bool]:
+    """Derive keyword_match_mode and has_recognized_jd_skills from persisted ATS records."""
+    jd_req = analysis.jd_requirements_json if isinstance(analysis.jd_requirements_json, dict) else {}
+    details = analysis.analysis_details_json if isinstance(analysis.analysis_details_json, dict) else {}
+
+    mode = jd_req.get("keyword_match_mode") or details.get("keyword_match_mode")
+    if not mode:
+        mode = "insufficient_jd_signal" if analysis.analysis_status == "insufficient_jd_signal" else "taxonomy"
+
+    has_skills = jd_req.get("has_recognized_jd_skills")
+    if has_skills is None:
+        has_skills = details.get("has_recognized_jd_skills")
+    if has_skills is None:
+        has_skills = mode == "taxonomy"
+
+    return str(mode), bool(has_skills)
+
+
+def _serialize_ats_analysis(analysis: ATSAnalysis) -> dict:
+    keyword_match_mode, has_recognized_jd_skills = _extract_keyword_match_meta(analysis)
+    details = analysis.analysis_details_json if isinstance(analysis.analysis_details_json, dict) else {}
     return {
         "analysis_id": analysis.id,
-        "resume_id": resume.id,         
-        "job_description_id": job_description.id,
+        "resume_id": analysis.resume_id,
+        "job_description_id": analysis.job_description_id,
         "analysis_status": analysis.analysis_status,
-
+        "keyword_match_mode": keyword_match_mode,
+        "has_recognized_jd_skills": has_recognized_jd_skills,
         "ats_score": analysis.ats_score,
-
         "formatting_score": analysis.formatting_score,
         "keyword_match_score": analysis.keyword_match_score,
-        "semantic_similarity_score": (
-            analysis.semantic_similarity_score
-        ),
+        "semantic_similarity_score": analysis.semantic_similarity_score,
         "action_impact_score": analysis.action_impact_score,
-
         "matched_skills": analysis.matched_skills_json,
         "missing_skills": analysis.missing_skills_json,
         "jd_requirements": analysis.jd_requirements_json,
-
         "analyzed_at": analysis.analyzed_at,
+        "scoring_version": details.get("scoring_version", "ats-v1.0"),
+        "analysis_mode": details.get("analysis_mode", "offline_fallback"),
+        "model_used": details.get("model_used"),
+        "fallback_reason": details.get("fallback_reason"),
+        "insufficient_jd_reason": details.get("insufficient_jd_reason"),
+        "pillar_breakdown": details.get("pillar_breakdown"),
+        "skill_analysis": details.get("skill_analysis"),
+        "role_alignment_summary": details.get("role_alignment_summary"),
+        "strengths": details.get("strengths", []),
+        "weaknesses": details.get("weaknesses", []),
+        "suggestions": details.get("suggestions", []),
+        "formatting_feedback": details.get("formatting_feedback"),
+        "evidence_validation": details.get("evidence_validation"),
     }
+
+
+def _set_no_cache_headers(response: Response) -> None:
+    response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "0"
 
 
 @router.get("/latest")
 async def get_latest_ats_analysis(
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _set_no_cache_headers(response)
     result = await db.execute(
         select(ATSAnalysis)
         .where(ATSAnalysis.user_id == current_user.id)
@@ -378,28 +432,16 @@ async def get_latest_ats_analysis(
     if not analysis:
         return None
 
-    return {
-        "analysis_id": analysis.id,
-        "resume_id": analysis.resume_id,
-        "job_description_id": analysis.job_description_id,
-        "analysis_status": analysis.analysis_status,
-        "ats_score": analysis.ats_score,
-        "formatting_score": analysis.formatting_score,
-        "keyword_match_score": analysis.keyword_match_score,
-        "semantic_similarity_score": analysis.semantic_similarity_score,
-        "action_impact_score": analysis.action_impact_score,
-        "matched_skills": analysis.matched_skills_json,
-        "missing_skills": analysis.missing_skills_json,
-        "jd_requirements": analysis.jd_requirements_json,
-        "analyzed_at": analysis.analyzed_at,
-    }
+    return _serialize_ats_analysis(analysis)
 
 
 @router.get("/history")
 async def get_ats_analysis_history(
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
+    _set_no_cache_headers(response)
     result = await db.execute(
         select(ATSAnalysis)
         .where(ATSAnalysis.user_id == current_user.id)
@@ -407,18 +449,27 @@ async def get_ats_analysis_history(
         .limit(20)
     )
     analyses = result.scalars().all()
-    return [
-        {
-            "analysis_id": a.id,
-            "resume_id": a.resume_id,
-            "job_description_id": a.job_description_id,
-            "analysis_status": a.analysis_status,
-            "ats_score": a.ats_score,
-            "formatting_score": a.formatting_score,
-            "keyword_match_score": a.keyword_match_score,
-            "semantic_similarity_score": a.semantic_similarity_score,
-            "action_impact_score": a.action_impact_score,
-            "analyzed_at": a.analyzed_at,
-        }
-        for a in analyses
-    ]
+    items = []
+    for a in analyses:
+        keyword_match_mode, has_recognized_jd_skills = _extract_keyword_match_meta(a)
+        details = a.analysis_details_json if isinstance(a.analysis_details_json, dict) else {}
+        items.append(
+            {
+                "analysis_id": a.id,
+                "resume_id": a.resume_id,
+                "job_description_id": a.job_description_id,
+                "analysis_status": a.analysis_status,
+                "keyword_match_mode": keyword_match_mode,
+                "has_recognized_jd_skills": has_recognized_jd_skills,
+                "ats_score": a.ats_score,
+                "formatting_score": a.formatting_score,
+                "keyword_match_score": a.keyword_match_score,
+                "semantic_similarity_score": a.semantic_similarity_score,
+                "action_impact_score": a.action_impact_score,
+                "analyzed_at": a.analyzed_at,
+                "scoring_version": details.get("scoring_version", "ats-v1.0"),
+                "analysis_mode": details.get("analysis_mode", "offline_fallback"),
+                "model_used": details.get("model_used"),
+            }
+        )
+    return items
