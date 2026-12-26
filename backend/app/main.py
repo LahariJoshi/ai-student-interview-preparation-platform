@@ -25,17 +25,54 @@ from app.modules.dashboard.router import router as dashboard_router
 async def lifespan(app: FastAPI):
     """
     FastAPI lifespan context manager handling application startup and shutdown.
-    Pre-warms the SentenceTransformer ATS model asynchronously in a daemon thread.
+    Coordinates Resume/ATS Ollama warm-up first and SentenceTransformer ATS prewarm
+    second (non-blocking) to avoid CPU and memory contention at boot.
     """
-    def _warmup():
+    from app.modules.resume.services.llm.client import close_shared_resume_ollama_clients
+    from app.modules.resume.services.llm.warmup import (
+        start_resume_ollama_warmup,
+        stop_resume_ollama_warmup,
+    )
+
+    ollama_task = None
+    try:
+        ollama_task = start_resume_ollama_warmup()
+    except Exception:
+        ollama_task = None
+
+    async def _coordinated_ats_prewarm() -> None:
+        if ollama_task is not None:
+            try:
+                await ollama_task
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
         try:
             from app.modules.ats.services.semantic_analyzer import get_model
-            get_model()
+
+            await asyncio.to_thread(get_model)
+        except asyncio.CancelledError:
+            raise
         except Exception:
             pass
 
-    threading.Thread(target=_warmup, daemon=True, name="ats-model-prewarm").start()
-    yield
+    ats_prewarm_task = asyncio.create_task(
+        _coordinated_ats_prewarm(),
+        name="ats-model-prewarm",
+    )
+
+    try:
+        yield
+    finally:
+        if not ats_prewarm_task.done():
+            ats_prewarm_task.cancel()
+            try:
+                await ats_prewarm_task
+            except asyncio.CancelledError:
+                pass
+        await stop_resume_ollama_warmup()
+        await close_shared_resume_ollama_clients()
 
 
 app = FastAPI(

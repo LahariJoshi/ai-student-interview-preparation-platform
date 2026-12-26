@@ -85,6 +85,19 @@ class Settings(BaseSettings):
     OLLAMA_TEMPERATURE: float = 0.2
     OLLAMA_NUM_CTX: int = 4096
 
+    # Resume & ATS Hybrid Ollama Settings
+    RESUME_OLLAMA_MODEL: str = "gemma3:4b"
+    RESUME_OLLAMA_CANDIDATE_MODELS: str = "gemma3:4b,qwen3:4b"
+    RESUME_OLLAMA_MAX_CONCURRENT: int = Field(default=1, ge=1, le=16)
+    RESUME_OLLAMA_QUEUE_WAIT_SECONDS: float = Field(default=20.0, ge=0.1, le=60.0)
+    RESUME_OLLAMA_TIMEOUT_SECONDS: float = Field(default=55.0, ge=1.0, le=120.0)
+    RESUME_OLLAMA_NUM_PREDICT: int = Field(default=160, ge=64, le=4096)
+    RESUME_OLLAMA_NUM_CTX: int = Field(default=1536, ge=1024, le=16384)
+    RESUME_OLLAMA_NUM_THREAD: Optional[int] = Field(default=None, ge=1, le=32)
+    RESUME_OLLAMA_TEMPERATURE: float = Field(default=0.1, ge=0.0, le=1.0)
+    RESUME_OLLAMA_MODELS_CACHE_TTL_SECONDS: float = Field(default=30.0, ge=0.0, le=300.0)
+    RESUME_OLLAMA_WARMUP_ENABLED: bool = True
+
     # Coding Execution Sandbox & Security Policy Settings
     CODING_EXECUTION_ENGINE: str = "auto"  # "auto", "docker", "host" (dev only)
     ALLOW_HOST_CODE_EXECUTION_FALLBACK: bool = False  # Safe fail-closed default
