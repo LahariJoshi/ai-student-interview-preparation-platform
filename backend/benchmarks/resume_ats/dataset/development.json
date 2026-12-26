@@ -1,0 +1,319 @@
+{
+  "split_name": "development",
+  "target_document_count": 20,
+  "target_pair_count": 8,
+  "real_annotations_present": false,
+  "notes": "20 clearly labelled synthetic development documents and 8 synthetic resume-JD pairs for deterministic verification and local Ollama prompt/model iteration. Dual human annotations remain pending.",
+  "documents": [
+    {
+      "doc_id": "dev-doc-01",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["python", "fastapi", "postgresql", "docker", "react", "git"],
+      "expected_demonstrated_skills": ["python", "fastapi", "postgresql", "docker", "react"],
+      "expected_sections": ["summary", "education", "skills", "projects"],
+      "raw_text": "Rohan Nair\nrohan.nair@example.com | +91 9845012345 | linkedin.com/in/rohannair | github.com/rohannair\n\nSUMMARY\nFinal-year Computer Science student focused on Python backend APIs and containerized web applications.\n\nEDUCATION\nB.Tech in Computer Science, NIT Calicut, 2022 - 2026, CGPA: 8.8\n\nSKILLS\nPython, FastAPI, PostgreSQL, Docker, React, Git\n\nPROJECTS\nCampus Study Group Finder\n- Built a REST API using Python and FastAPI backed by PostgreSQL for 120 student groups.\n- Created a React frontend and containerized the stack with Docker Compose.\n- Added automated pytest integration tests covering authentication and search endpoints.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-02",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["python", "machine learning", "flask", "pandas", "scikit-learn"],
+      "expected_demonstrated_skills": [],
+      "expected_sections": ["summary", "education", "skills", "projects"],
+      "raw_text": "Sneha Patil\nsneha.patil@example.com | +91 9811122233\n\nSUMMARY\nHardworking student looking for a software job.\n\nEDUCATION\nB.E. Information Technology, Pune University, 2022 - 2026\n\nSKILLS\nPython, Machine Learning, Flask, Pandas, scikit-learn, SQL, AWS, Kubernetes\n\nPROJECTS\nStudent Prediction App\n- Worked on machine learning project.\n- Built a small web page for the project.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-03",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["java", "spring boot", "mysql", "docker", "rest api"],
+      "expected_demonstrated_skills": ["java", "spring boot", "mysql", "docker"],
+      "expected_sections": ["summary", "education", "skills", "internships", "projects"],
+      "raw_text": "Karthik Reddy\nkarthik.r@example.com | +91 9000011122 | linkedin.com/in/karthikreddy | github.com/karthikreddy\n\nSUMMARY\nComputer Science undergraduate with backend internship experience building Spring Boot microservices and MySQL schemas.\n\nEDUCATION\nB.Tech Computer Science, IIIT Hyderabad, 2021 - 2025, CGPA: 8.5\n\nSKILLS\nJava, Spring Boot, MySQL, Docker, REST API, Git\n\nINTERNSHIPS\nBackend Engineering Intern, FinTrack Labs (May 2024 - Jul 2024)\n- Implemented JWT authentication and pagination endpoints in Java Spring Boot with MySQL.\n- Packaged staging builds using Docker and reduced API response payload size by 25%.\n\nPROJECTS\nLibrary Inventory Service\n- Engineered CRUD REST APIs in Spring Boot with MySQL indexing and JUnit test coverage.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-04",
+      "provenance": "synthetic",
+      "category": "valid_experienced_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["go", "kubernetes", "docker", "postgresql", "redis", "aws"],
+      "expected_demonstrated_skills": ["go", "kubernetes", "docker", "postgresql", "redis"],
+      "expected_sections": ["summary", "experience", "skills", "education"],
+      "raw_text": "Meera Iyer\nmeera.iyer@example.com | +91 9820098200 | linkedin.com/in/meeraiyer | github.com/meeraiyer\n\nSUMMARY\nBackend Engineer with 2 years of experience building Go microservices on Kubernetes and AWS.\n\nEXPERIENCE\nSoftware Engineer, CloudPulse Systems (2024 - 2026)\n- Architected Go worker services processing event streams using Redis and PostgreSQL.\n- Managed Kubernetes deployments and Docker multi-stage builds on AWS ECS.\n\nSKILLS\nGo, Kubernetes, Docker, PostgreSQL, Redis, AWS, Linux\n\nEDUCATION\nB.Tech Computer Science, VIT Vellore, 2020 - 2024",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-05",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["typescript", "react", "next.js", "node.js", "postgresql", "aws", "machine learning"],
+      "expected_demonstrated_skills": ["typescript", "react", "next.js", "node.js", "postgresql"],
+      "expected_sections": ["education", "skills", "projects"],
+      "raw_text": "Arjun Mehta\narjun.mehta@example.com | +91 9765432109 | linkedin.com/in/arjunmehta | github.com/arjunmehta\n\nEDUCATION\nB.Tech Computer Science, DTU, 2022 - 2026\n\nSKILLS\nTypeScript, ReactJS, NextJS, NodeJS, Postgres, Amazon Web Services, ML, DSA, OOP\n\nPROJECTS\nReal-Time Code Review Board\n- Developed collaborative frontend in TypeScript, ReactJS, and NextJS.\n- Built NodeJS API routes backed by Postgres for storing review threads and diffs.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-06",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["c++", "c", "python", "data structures and algorithms", "git"],
+      "expected_demonstrated_skills": ["c++", "python"],
+      "expected_sections": ["education", "skills", "projects", "achievements"],
+      "raw_text": "Divya Menon\ndivya.m@example.com | +91 9123456789 | github.com/divyamenon\n\nEDUCATION\nB.Tech Electronics and Computer Engineering, CUSAT, 2022 - 2026, CGPA: 9.1\n\nSKILLS\nC++, C, Python, Data Structures and Algorithms, Git, Linux\n\nPROJECTS\nGraph Route Optimizer\n- Implemented Dijkstra and A* shortest-path solvers in C++20 with benchmark harness.\n- Wrote Python plotting scripts to compare traversal latency across sparse graphs.\n\nACHIEVEMENTS\nICPC Regionalist 2024",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-07",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["python", "pytorch", "natural language processing", "fastapi", "docker"],
+      "expected_demonstrated_skills": ["python", "pytorch", "natural language processing", "fastapi"],
+      "expected_sections": ["summary", "education", "skills", "projects", "certifications"],
+      "raw_text": "Vikram Joshi\nvikram.j@example.com | +91 9988776655 | linkedin.com/in/vikramj\n\nSUMMARY\nMaster's student specializing in Natural Language Processing and inference APIs with PyTorch and FastAPI.\n\nEDUCATION\nM.Tech Artificial Intelligence, IIT Madras, 2024 - 2026\n\nSKILLS\nPython, PyTorch, Natural Language Processing, FastAPI, Docker, Git\n\nPROJECTS\nFAQ Retrieval Assistant\n- Fine-tuned sentence embedding models in PyTorch for Natural Language Processing domain search.\n- Served Python inference endpoints via FastAPI with batched request handling.\n\nCERTIFICATIONS\nDeepLearning.AI NLP Specialization",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-08",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["c#", "sql", "javascript", "html", "css", "git"],
+      "expected_demonstrated_skills": ["c#", "sql", "javascript"],
+      "expected_sections": ["education", "skills", "projects"],
+      "raw_text": "Neha Kapoor\nneha.kapoor@example.com | +91 9898989898\n\nEDUCATION\nBCA, Christ University, 2023 - 2026\n\nSKILLS\nC#, SQL, JavaScript, HTML, CSS, Git\n\nPROJECTS\nStudent Attendance Portal\n- Built backend controllers in C# and SQL stored procedures for semester attendance tracking.\n- Added interactive filter tables in JavaScript, HTML, and CSS.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-09",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["python", "django", "sqlite", "html", "css"],
+      "expected_demonstrated_skills": ["python", "django", "sqlite"],
+      "expected_sections": ["education", "skills", "projects"],
+      "raw_text": "Rahul Das\nrahul.das@example.com\n\nEDUCATION\nB.Sc Computer Science, University of Calcutta, 2023 - 2026\n\nSKILLS\nPython, Django, SQLite, HTML, CSS\n\nPROJECTS\nHostel Mess Feedback App\n- Created a Django web application with SQLite models for weekly meal ratings and feedback logs.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-10",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["r", "python", "sql", "pandas", "numpy"],
+      "expected_demonstrated_skills": ["r", "python", "sql", "pandas"],
+      "expected_sections": ["summary", "education", "skills", "projects"],
+      "raw_text": "Aisha Khan\naisha.k@example.com | +91 9090909090 | linkedin.com/in/aishakhan\n\nSUMMARY\nStatistics and Data Analytics undergraduate experienced in R, Python, and SQL data pipelines.\n\nEDUCATION\nB.Sc Data Science, Mumbai University, 2022 - 2025, CGPA: 8.6\n\nSKILLS\nR, Python, SQL, Pandas, NumPy\n\nPROJECTS\nRetail Churn Exploratory Analysis\n- Cleaned 50,000 customer rows using Python Pandas and SQL queries.\n- Built logistic regression baseline models in R to inspect retention predictors.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-11",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["kotlin", "android studio", "firebase", "git"],
+      "expected_demonstrated_skills": ["kotlin", "firebase"],
+      "expected_sections": ["education", "skills", "projects"],
+      "raw_text": "Siddharth Rao\nsiddharth.rao@example.com | +91 9345678901 | github.com/sidrao\n\nEDUCATION\nB.Tech Computer Science, Manipal Institute of Technology, 2022 - 2026\n\nSKILLS\nKotlin, Android Studio, Firebase, Git\n\nPROJECTS\nOffline Flashcard Study App\n- Built an Android study app in Kotlin with Firebase synchronization and spaced repetition timers.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-12",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["python", "tensorflow", "opencv", "docker"],
+      "expected_demonstrated_skills": ["python", "tensorflow", "opencv"],
+      "expected_sections": ["summary", "education", "skills", "projects"],
+      "raw_text": "Pooja Verma\npooja.verma@example.com | +91 9444555666 | linkedin.com/in/poojaverma\n\nSUMMARY\nComputer Vision student applying TensorFlow and OpenCV to document quality inspection tasks.\n\nEDUCATION\nB.Tech CSE, SRM University, 2022 - 2026\n\nSKILLS\nPython, TensorFlow, OpenCV, Docker, Git\n\nPROJECTS\nReceipt Blur Detector\n- Implemented Laplacian variance blur checks in OpenCV and trained a lightweight TensorFlow classifier in Python.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-13",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["aws", "terraform", "linux", "ci/cd", "github actions", "docker"],
+      "expected_demonstrated_skills": ["aws", "terraform", "github actions", "docker"],
+      "expected_sections": ["education", "skills", "projects", "certifications"],
+      "raw_text": "Manish Tiwari\nmanish.t@example.com | +91 9555666777 | github.com/manishti\n\nEDUCATION\nB.Tech IT, Jadavpur University, 2021 - 2025\n\nSKILLS\nAWS, Terraform, Linux, CI/CD, GitHub Actions, Docker\n\nPROJECTS\nAutomated Static Site Infrastructure\n- Provisioned S3 and CloudFront environments using Terraform on AWS.\n- Configured GitHub Actions CI/CD workflows to build and verify Docker test containers.\n\nCERTIFICATIONS\nAWS Certified Cloud Practitioner",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-14",
+      "provenance": "synthetic",
+      "category": "valid_fresher_resume",
+      "expected_verification_status": "verified",
+      "expected_skills": ["javascript", "react", "mongodb", "express.js", "node.js"],
+      "expected_demonstrated_skills": ["react", "mongodb", "express.js", "node.js"],
+      "expected_sections": ["education", "skills", "projects"],
+      "raw_text": "Tanvi Kulkarni\ntanvi.k@example.com | +91 9666777888\n\nEDUCATION\nMCA, Savitribai Phule Pune University, 2024 - 2026\n\nSKILLS\nJavaScript, React, MongoDB, Express, Node.js\n\nPROJECTS\nEvent Ticketing Dashboard\n- Built a MERN web app using MongoDB, Express, React, and Node.js with role-based event registration.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-15",
+      "provenance": "synthetic",
+      "category": "non_resume_document",
+      "expected_verification_status": "rejected",
+      "expected_skills": [],
+      "expected_demonstrated_skills": [],
+      "expected_sections": [],
+      "raw_text": "TAX INVOICE\nInvoice Number: INV-2026-4410\nBill To: Horizon Cloud Services Pvt Ltd\nShip To: Sector 18, Gurugram\nSubtotal: 12000\nGrand Total: 14160\nPayment Terms: Net 30 Days\nPurchase Order: PO-7731\nGSTIN: 29ABCDE1234F1Z5",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-16",
+      "provenance": "synthetic",
+      "category": "non_resume_document",
+      "expected_verification_status": "rejected",
+      "expected_skills": [],
+      "expected_demonstrated_skills": [],
+      "expected_sections": [],
+      "raw_text": "NON-DISCLOSURE AGREEMENT\nThis agreement is entered into between Party of the First Part and Recipient.\nWhereas confidential technical documentation is disclosed solely for evaluation.\nGoverning Law: Courts of Bengaluru shall have exclusive jurisdiction.\nIn witness whereof the parties hereby agree to the terms and conditions set forth herein.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-17",
+      "provenance": "synthetic",
+      "category": "non_resume_document",
+      "expected_verification_status": "rejected",
+      "expected_skills": [],
+      "expected_demonstrated_skills": [],
+      "expected_sections": [],
+      "raw_text": "Chapter 4: Lecture Notes on Operating Systems\nTable of Contents\n1. Process Scheduling\n2. Deadlock Prevention\nTheorem 1: Necessary conditions for deadlock include mutual exclusion and circular wait.\nBibliography and References Cited: Silberschatz et al., 2018. Syllabus unit 3.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-18",
+      "provenance": "synthetic",
+      "category": "ambiguous_document",
+      "expected_verification_status": "needs_review",
+      "expected_skills": ["python", "sql"],
+      "expected_demonstrated_skills": [],
+      "expected_sections": [],
+      "raw_text": "Kiran Deshmukh\nkiran.d@example.com\nWorking on Python scripts and SQL queries for coursework assignments and weekly laboratory submissions throughout the semester with classmates and faculty.",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-19",
+      "provenance": "synthetic",
+      "category": "insufficient_text",
+      "expected_verification_status": "rejected",
+      "expected_skills": [],
+      "expected_demonstrated_skills": [],
+      "expected_sections": [],
+      "raw_text": "Resume 2026 Draft Page 1",
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "doc_id": "dev-doc-20",
+      "provenance": "synthetic",
+      "category": "empty_document",
+      "expected_verification_status": "rejected",
+      "expected_skills": [],
+      "expected_demonstrated_skills": [],
+      "expected_sections": [],
+      "raw_text": "   \n  ",
+      "annotation_status": "pending_human_review"
+    }
+  ],
+  "pairs": [
+    {
+      "pair_id": "dev-pair-01",
+      "provenance": "synthetic",
+      "doc_id": "dev-doc-01",
+      "job_title": "Junior Python Backend Engineer",
+      "job_description_text": "Required: Python, FastAPI, PostgreSQL, Docker, REST API. Preferred: Kubernetes and AWS.",
+      "expected_jd_mode": "taxonomy",
+      "expected_matched_skills": ["docker", "fastapi", "postgresql", "python"],
+      "expected_missing_skills": ["aws", "kubernetes", "rest api"],
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "pair_id": "dev-pair-02",
+      "provenance": "synthetic",
+      "doc_id": "dev-doc-02",
+      "job_title": "ML Engineer Intern",
+      "job_description_text": "Looking for Machine Learning intern with Python, scikit-learn, Pandas, Flask, and PyTorch.",
+      "expected_jd_mode": "taxonomy",
+      "expected_matched_skills": ["flask", "machine learning", "pandas", "python", "scikit-learn"],
+      "expected_missing_skills": ["pytorch"],
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "pair_id": "dev-pair-03",
+      "provenance": "synthetic",
+      "doc_id": "dev-doc-03",
+      "job_title": "Java Backend Developer",
+      "job_description_text": "Seeking Java and Spring Boot engineer experienced with MySQL, REST APIs, and Docker.",
+      "expected_jd_mode": "taxonomy",
+      "expected_matched_skills": ["docker", "java", "mysql", "rest api", "spring boot"],
+      "expected_missing_skills": [],
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "pair_id": "dev-pair-04",
+      "provenance": "synthetic",
+      "doc_id": "dev-doc-05",
+      "job_title": "Full Stack TypeScript Engineer",
+      "job_description_text": "Required: TypeScript, React.js, Next.js, Node.js, PostgreSQL, Amazon Web Services, and GraphQL.",
+      "expected_jd_mode": "taxonomy",
+      "expected_matched_skills": ["aws", "next.js", "node.js", "postgresql", "react", "typescript"],
+      "expected_missing_skills": ["graphql"],
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "pair_id": "dev-pair-05",
+      "provenance": "synthetic",
+      "doc_id": "dev-doc-04",
+      "job_title": "Cloud Infrastructure Engineer",
+      "job_description_text": "Required: Golang, Kubernetes, Docker, PostgreSQL, Redis, AWS, and Terraform.",
+      "expected_jd_mode": "taxonomy",
+      "expected_matched_skills": ["aws", "docker", "go", "kubernetes", "postgresql", "redis"],
+      "expected_missing_skills": ["terraform"],
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "pair_id": "dev-pair-06",
+      "provenance": "synthetic",
+      "doc_id": "dev-doc-06",
+      "job_title": "Systems C++ Intern",
+      "job_description_text": "Looking for C++, C, Linux, Git, and Data Structures and Algorithms fundamentals.",
+      "expected_jd_mode": "taxonomy",
+      "expected_matched_skills": ["c", "c++", "data structures and algorithms", "git", "linux"],
+      "expected_missing_skills": [],
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "pair_id": "dev-pair-07",
+      "provenance": "synthetic",
+      "doc_id": "dev-doc-10",
+      "job_title": "Financial Compliance Analyst",
+      "job_description_text": "Seeking Financial Analyst experienced in GAAP auditing, IFRS reconciliation, SAP treasury, and variance forecasting.",
+      "expected_jd_mode": "non_taxonomy_overlap_fallback",
+      "expected_matched_skills": [],
+      "expected_missing_skills": [],
+      "annotation_status": "pending_human_review"
+    },
+    {
+      "pair_id": "dev-pair-08",
+      "provenance": "synthetic",
+      "doc_id": "dev-doc-01",
+      "job_title": "General Role",
+      "job_description_text": "Looking for a hardworking candidate to work with our team and perform daily tasks.",
+      "expected_jd_mode": "insufficient_jd_signal",
+      "expected_matched_skills": [],
+      "expected_missing_skills": [],
+      "annotation_status": "pending_human_review"
+    }
+  ]
+}

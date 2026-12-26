@@ -1,0 +1,9 @@
+{
+  "split_name": "calibration",
+  "target_document_count": 20,
+  "target_pair_count": 8,
+  "real_annotations_present": false,
+  "notes": "Reserved for threshold validation using authorized, anonymized real documents and dual-human annotations. Not populated with synthetic placeholders to avoid fabricating calibration data.",
+  "documents": [],
+  "pairs": []
+}

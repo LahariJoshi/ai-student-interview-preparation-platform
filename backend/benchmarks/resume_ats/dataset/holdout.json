@@ -1,0 +1,9 @@
+{
+  "split_name": "holdout",
+  "target_document_count": 20,
+  "target_pair_count": 8,
+  "real_annotations_present": false,
+  "notes": "Reserved untouched holdout split for final evaluation using authorized, anonymized real documents and dual-human annotations.",
+  "documents": [],
+  "pairs": []
+}

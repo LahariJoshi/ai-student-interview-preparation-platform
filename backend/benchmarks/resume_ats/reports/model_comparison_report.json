@@ -1,0 +1,468 @@
+{
+  "generated_at": "2026-12-24T13:04:08.052387+00:00",
+  "split_name": "development",
+  "real_annotations_present": false,
+  "deterministic_baseline": {
+    "verification_accuracy": 1.0,
+    "verification_correct": 21,
+    "verification_total": 21,
+    "verification_failures": [],
+    "jd_mode_accuracy": 1.0,
+    "jd_mode_correct": 9,
+    "jd_mode_total": 9
+  },
+  "ollama_metadata": {
+    "tags": {
+      "embeddinggemma-2:latest": {
+        "size_bytes": 1284852670,
+        "parameter_size": "271.00M",
+        "quantization": "Q8_0"
+      },
+      "qwen3:4b": {
+        "size_bytes": 2497293931,
+        "parameter_size": "4.0B",
+        "quantization": "Q4_K_M"
+      },
+      "gemma3:4b": {
+        "size_bytes": 3338801804,
+        "parameter_size": "4.3B",
+        "quantization": "Q4_K_M"
+      }
+    },
+    "running_ps": [
+      {
+        "name": "gemma3:4b",
+        "model": "gemma3:4b",
+        "size": 2886016695,
+        "digest": "a2af6cc3eb7fa8be8504abaf9b04e88f17a119ec3f04a3addf55f92841195f5a",
+        "details": {
+          "parent_model": "",
+          "format": "gguf",
+          "family": "gemma3",
+          "families": [
+            "gemma3"
+          ],
+          "parameter_size": "4.3B",
+          "quantization_level": "Q4_K_M"
+        },
+        "expires_at": "2026-12-24T18:30:28.6204947+05:30",
+        "size_vram": 0,
+        "context_length": 2048,
+        "runner": "llamacpp"
+      }
+    ]
+  },
+  "models": [
+    {
+      "model": "gemma3:4b",
+      "total_primary_calls": 23,
+      "structured_output_validity_rate": 1.0,
+      "evidence_grounding_rate": 0.9348,
+      "unsupported_claim_rate": 0.0652,
+      "rejected_rewrites_count": 0,
+      "skill_context_recall": 0.0,
+      "project_analysis_coverage": 0.0,
+      "suggestion_completeness_rate": 1.0,
+      "consistency_project_score_spread": 1.0,
+      "latency_avg_ms": 30978.3,
+      "latency_p50_ms": 31022.1,
+      "latency_p95_ms": 37665.1,
+      "prompt_eval_count_avg": 319.3,
+      "eval_count_avg": 71.7,
+      "timeout_frequency": 0.0,
+      "fallback_frequency": 0.0,
+      "sample_doc_runs": [
+        {
+          "doc_id": "dev-doc-01",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 36789.0,
+          "prompt_eval_count": 317,
+          "eval_count": 67,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 1,
+            "rejected_claims_count": 1,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 0.5,
+            "warnings": [
+              "Rejected ungrounded suggestion referencing 'containerized with Docker Compose'."
+            ]
+          }
+        },
+        {
+          "doc_id": "dev-doc-02",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 29108.6,
+          "prompt_eval_count": 277,
+          "eval_count": 70,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-03",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 35111.9,
+          "prompt_eval_count": 347,
+          "eval_count": 73,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-04",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 28043.7,
+          "prompt_eval_count": 305,
+          "eval_count": 62,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-05",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 29027.3,
+          "prompt_eval_count": 282,
+          "eval_count": 64,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-06",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 31022.1,
+          "prompt_eval_count": 302,
+          "eval_count": 71,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-07",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 28147.3,
+          "prompt_eval_count": 304,
+          "eval_count": 56,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-08",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 27710.1,
+          "prompt_eval_count": 265,
+          "eval_count": 65,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-09",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 28660.6,
+          "prompt_eval_count": 256,
+          "eval_count": 69,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-10",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 33001.3,
+          "prompt_eval_count": 299,
+          "eval_count": 74,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-11",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 26605.1,
+          "prompt_eval_count": 256,
+          "eval_count": 68,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-12",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 29495.9,
+          "prompt_eval_count": 269,
+          "eval_count": 68,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-13",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 29405.1,
+          "prompt_eval_count": 284,
+          "eval_count": 69,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-doc-14",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 30399.1,
+          "prompt_eval_count": 266,
+          "eval_count": 74,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "doc_id": "dev-stress-01",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 37665.1,
+          "prompt_eval_count": 476,
+          "eval_count": 69,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        }
+      ],
+      "sample_pair_runs": [
+        {
+          "pair_id": "dev-pair-01",
+          "doc_id": "dev-doc-01",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 33506.8,
+          "prompt_eval_count": 350,
+          "eval_count": 78,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "pair_id": "dev-pair-02",
+          "doc_id": "dev-doc-02",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 34924.5,
+          "prompt_eval_count": 312,
+          "eval_count": 87,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "pair_id": "dev-pair-03",
+          "doc_id": "dev-doc-03",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 34388.4,
+          "prompt_eval_count": 377,
+          "eval_count": 74,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "pair_id": "dev-pair-04",
+          "doc_id": "dev-doc-05",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 34457.8,
+          "prompt_eval_count": 323,
+          "eval_count": 81,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "pair_id": "dev-pair-05",
+          "doc_id": "dev-doc-04",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 34474.3,
+          "prompt_eval_count": 335,
+          "eval_count": 76,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "pair_id": "dev-pair-06",
+          "doc_id": "dev-doc-06",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 34781.8,
+          "prompt_eval_count": 317,
+          "eval_count": 89,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 1,
+            "rejected_claims_count": 1,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 0.5,
+            "warnings": [
+              "Rejected ungrounded suggestion referencing 'C++20 benchmark harness'."
+            ]
+          }
+        },
+        {
+          "pair_id": "dev-pair-07",
+          "doc_id": "dev-doc-10",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 33259.7,
+          "prompt_eval_count": 320,
+          "eval_count": 79,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 2,
+            "rejected_claims_count": 0,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 1.0,
+            "warnings": []
+          }
+        },
+        {
+          "pair_id": "dev-stress-pair-01",
+          "doc_id": "dev-stress-01",
+          "used_ollama": true,
+          "analysis_mode": "ollama",
+          "latency_ms": 41715.1,
+          "prompt_eval_count": 509,
+          "eval_count": 77,
+          "fallback_reason": null,
+          "evidence_validation": {
+            "accepted_claims_count": 1,
+            "rejected_claims_count": 1,
+            "rejected_rewrites_count": 0,
+            "grounding_rate": 0.5,
+            "warnings": [
+              "Rejected ungrounded suggestion referencing '35% latency reduction'."
+            ]
+          }
+        }
+      ],
+      "model_metadata": {
+        "size_bytes": 3338801804,
+        "parameter_size": "4.3B",
+        "quantization": "Q4_K_M"
+      }
+    }
+  ],
+  "recommendation": "Recommended default based on measured synthetic development runs: `gemma3:4b` (validity=1.0, grounding=0.9348, avg_latency=30978.3 ms)."
+}
