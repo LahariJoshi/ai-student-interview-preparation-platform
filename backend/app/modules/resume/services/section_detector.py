@@ -29,6 +29,7 @@ SECTION_KEYWORDS: Dict[str, List[str]] = {
         "career objective",
         "professional objective",
         "profile",
+        "professional profile",
         "about me",
         "about",
         "overview",
@@ -44,15 +45,24 @@ SECTION_KEYWORDS: Dict[str, List[str]] = {
     ],
     "skills": [
         "skills",
+        "skills summary",
+        "skill summary",
         "technical skills",
+        "technical skill",
+        "core skills",
         "core competencies",
         "competencies",
+        "technical competencies",
         "expertise",
         "technologies",
         "tools",
         "key skills",
         "skill set",
         "technical expertise",
+        "programming skills",
+        "software skills",
+        "skills & technologies",
+        "skills and technologies",
     ],
     "projects": [
         "projects",
@@ -71,6 +81,7 @@ SECTION_KEYWORDS: Dict[str, List[str]] = {
         "work history",
         "career history",
         "job experience",
+        "employment",
     ],
     "internships": [
         "internships",
@@ -80,6 +91,7 @@ SECTION_KEYWORDS: Dict[str, List[str]] = {
         "traineeships",
         "industrial training",
         "summer internship",
+        "training",
     ],
     "certifications": [
         "certifications",
@@ -101,6 +113,7 @@ SECTION_KEYWORDS: Dict[str, List[str]] = {
     ],
     "publications": [
         "publications",
+        "research",
         "research work",
         "papers",
         "articles",
@@ -142,10 +155,10 @@ def _normalise_heading(line: str) -> str:
     heading = line.strip().lower()
 
     # Remove common heading prefixes.
-    heading = re.sub(r"^[#*\-•▪◦]+\s*", "", heading)
+    heading = re.sub(r"^[#*\-•▪◦|\s]+", "", heading)
 
     # Remove trailing punctuation.
-    heading = re.sub(r"[:\-–—]+$", "", heading)
+    heading = re.sub(r"[:\-–—|•*\s]+$", "", heading)
 
     # Collapse repeated whitespace.
     heading = re.sub(r"\s+", " ", heading)

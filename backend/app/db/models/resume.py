@@ -1,7 +1,7 @@
 import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional, List
-from sqlalchemy import String, Integer, DateTime, UUID, ForeignKey, Text
+from sqlalchemy import String, Integer, DateTime, UUID, ForeignKey, Text, JSON
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
@@ -27,6 +27,8 @@ class Resume(Base):
     mime_type: Mapped[str] = mapped_column(String(100), nullable=False)
     raw_text: Mapped[Optional[str]] = mapped_column(Text, nullable=True)
     extraction_status: Mapped[str] = mapped_column(String(50), default="pending", nullable=False)
+    verification_status: Mapped[str] = mapped_column(String(50), default="pending", nullable=False)
+    verification_details_json: Mapped[Optional[dict]] = mapped_column(JSON, nullable=True)
     character_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     word_count: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     extracted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
