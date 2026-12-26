@@ -26,6 +26,10 @@ export default function ResumePage() {
     );
   }
 
+  if (!user) {
+    return null;
+  }
+
   return (
     <div className="space-y-6 max-w-4xl">
       {/* Top Header Card */}

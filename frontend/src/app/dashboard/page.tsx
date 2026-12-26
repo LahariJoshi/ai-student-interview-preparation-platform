@@ -39,6 +39,7 @@ export default function PerformanceDashboardPage() {
 
   const [metrics, setMetrics] = useState<MetricData>({
     atsScore: null,
+    resumeQualityScore: null,
     codingSolved: 0,
     codingTotal: 222,
     codingAccuracy: 0,
@@ -62,6 +63,7 @@ export default function PerformanceDashboardPage() {
 
         setMetrics({
           atsScore: data.metrics.ats_score,
+          resumeQualityScore: data.metrics.resume_quality_score ?? null,
           codingSolved: data.metrics.coding_solved,
           codingTotal: data.metrics.coding_total,
           codingAccuracy: data.metrics.coding_accuracy !== null ? data.metrics.coding_accuracy : 0,
@@ -87,7 +89,7 @@ export default function PerformanceDashboardPage() {
 
   const filteredHistory = history.filter((item) => {
     if (filterType === "all") return true;
-    if (filterType === "ats") return item.type === "ATS Analysis";
+    if (filterType === "ats") return item.type === "ATS Analysis" || item.type === "Resume Quality";
     if (filterType === "coding") return item.type === "Coding Assessment";
     if (filterType === "interview") return item.type === "Mock Interview";
     return true;
@@ -141,6 +143,7 @@ export default function PerformanceDashboardPage() {
           <ReadinessSidePanel
             score={metrics.readinessScore}
             atsScore={metrics.atsScore}
+            resumeQualityScore={metrics.resumeQualityScore}
             codingAccuracy={metrics.codingAccuracy}
             interviewScore={metrics.interviewAvgScore}
           />
@@ -203,7 +206,7 @@ export default function PerformanceDashboardPage() {
                     className="hover:bg-[#F8F9FA] transition"
                   >
                     <td className="py-3.5 px-4 font-semibold text-[#202B38] flex items-center gap-2">
-                      {item.type === "ATS Analysis" && (
+                      {(item.type === "ATS Analysis" || item.type === "Resume Quality") && (
                         <FileText className="w-4 h-4 text-[#123E63]" />
                       )}
                       {item.type === "Coding Assessment" && (
