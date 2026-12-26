@@ -1,3 +1,15 @@
+export class ApiError extends Error {
+  status: number;
+  detail?: unknown;
+
+  constructor(message: string, status: number, detail?: unknown) {
+    super(message);
+    this.name = "ApiError";
+    this.status = status;
+    this.detail = detail;
+  }
+}
+
 export function getApiBaseUrl(): string {
   if (process.env.NEXT_PUBLIC_API_URL) {
     return process.env.NEXT_PUBLIC_API_URL;
@@ -29,18 +41,66 @@ export async function apiFetch<T>(endpoint: string, options: RequestInit = {}): 
 
   const response = await fetch(`${getApiBaseUrl()}${endpoint}`, config);
 
-  if (!response.ok) {
-    let errorMessage = "An unexpected error occurred.";
-    try {
-      const errorData = await response.json();
-      if (errorData.detail) {
-        errorMessage = typeof errorData.detail === "string" ? errorData.detail : JSON.stringify(errorData.detail);
-      }
-    } catch {
-      errorMessage = response.statusText;
-    }
-    throw new Error(errorMessage);
+  let rawText = "";
+  try {
+    rawText = await response.text();
+  } catch {
+    rawText = "";
   }
 
-  return response.json();
+  let parsedBody: any = null;
+  let hasValidJson = false;
+  if (rawText.trim().length > 0) {
+    try {
+      parsedBody = JSON.parse(rawText);
+      hasValidJson = true;
+    } catch {
+      hasValidJson = false;
+    }
+  }
+
+  if (!response.ok) {
+    let errorMessage = response.statusText || `Request failed with status ${response.status}.`;
+    if (hasValidJson && parsedBody && typeof parsedBody === "object" && "detail" in parsedBody && parsedBody.detail) {
+      if (typeof parsedBody.detail === "string") {
+        errorMessage = parsedBody.detail;
+      } else if (Array.isArray(parsedBody.detail)) {
+        const formatted = parsedBody.detail
+          .map((item: unknown) => {
+            if (typeof item === "string") return item;
+            if (item && typeof item === "object") {
+              const obj = item as { msg?: unknown; loc?: unknown };
+              const msg = typeof obj.msg === "string" ? obj.msg : "";
+              const loc = Array.isArray(obj.loc)
+                ? obj.loc
+                    .filter(
+                      (part: unknown): part is string | number =>
+                        (typeof part === "string" || typeof part === "number") && part !== "body"
+                    )
+                    .join(".")
+                : "";
+              if (loc && msg) return `${loc}: ${msg}`;
+              if (msg) return msg;
+            }
+            return JSON.stringify(item);
+          })
+          .filter(Boolean)
+          .join("; ");
+        errorMessage = formatted || JSON.stringify(parsedBody.detail);
+      } else {
+        errorMessage = JSON.stringify(parsedBody.detail);
+      }
+    }
+    throw new ApiError(errorMessage, response.status, hasValidJson ? parsedBody : undefined);
+  }
+
+  if (rawText.trim().length === 0) {
+    return null as T;
+  }
+
+  if (!hasValidJson) {
+    throw new ApiError("Invalid JSON response received from server.", response.status);
+  }
+
+  return parsedBody as T;
 }

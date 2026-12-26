@@ -60,9 +60,26 @@ SKILL_DICTIONARY: Dict[str, List[str]] = {
 }
 
 
+def _skill_present(raw_text: str, skill: str) -> bool:
+    """Match skill safely, including C++, C#, and .js symbols without false 'C' hits."""
+    lower_skill = skill.lower()
+    if lower_skill == "c":
+        return bool(re.search(r"(?<![\w+#.-])c(?![\w+#.])", raw_text, re.IGNORECASE))
+    if lower_skill == "c++":
+        return bool(re.search(r"(?<!\w)c\+\+(?:\d{2})?(?![a-zA-Z_+#])", raw_text, re.IGNORECASE))
+    if lower_skill == "c#":
+        return bool(re.search(r"(?<!\w)c\#(?!\w)", raw_text, re.IGNORECASE))
+    if lower_skill == "r":
+        if re.search(r"(?<![.\w/&])R(?![.\w/&])", raw_text):
+            return True
+        return bool(re.search(r"(?<!\w)(?:r programming|r language|rstudio)(?!\w)", raw_text, re.IGNORECASE))
+    pattern = r"(?<!\w)" + re.escape(skill) + r"(?!\w)"
+    return bool(re.search(pattern, raw_text, re.IGNORECASE))
+
+
 def detect_skills(raw_text: str) -> Dict[str, List[str]]:
     """
-    Scans raw_text for all skills in SKILL_DICTIONARY using word-boundary regex.
+    Scans raw_text for all skills in SKILL_DICTIONARY using symbol-safe boundary regex.
 
     Returns a dict mapping category → sorted list of detected skill names.
     Only skill names that are actually found in the text are included.
@@ -72,9 +89,7 @@ def detect_skills(raw_text: str) -> Dict[str, List[str]]:
     for category, skills in SKILL_DICTIONARY.items():
         found_skills: List[str] = []
         for skill in skills:
-            # Use word-boundary matching; escape special regex chars in skill name
-            pattern = r"\b" + re.escape(skill) + r"\b"
-            if re.search(pattern, raw_text, re.IGNORECASE):
+            if _skill_present(raw_text, skill):
                 found_skills.append(skill)
         results[category] = sorted(found_skills)
 

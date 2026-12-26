@@ -35,10 +35,12 @@ def aggregate_session_feedback(
     answers: List[InterviewAnswer],
 ) -> Dict[str, Any]:
     """Calculate overall scores, strengths, weaknesses, and next-step practice recommendations."""
+    is_pure_behavioral = session.interview_type.lower() in ("behavioral", "hr")
+
     if not answers:
         return {
             "overall_score": 0.0,
-            "technical_score": 0.0,
+            "technical_score": None if is_pure_behavioral else 0.0,
             "communication_score": 0.0,
             "strengths": ["Completed setup"],
             "weaknesses": ["No answers submitted"],
@@ -78,7 +80,7 @@ def aggregate_session_feedback(
                 concepts_to_revise.add(c)
 
     overall_avg = round(total_score / len(answers), 1)
-    tech_avg = round(sum(tech_scores) / max(len(tech_scores), 1), 1)
+    tech_avg = round(sum(tech_scores) / len(tech_scores), 1) if tech_scores else None
     comm_avg = round(sum(comm_scores) / max(len(comm_scores), 1), 1)
 
     if not strengths:
@@ -89,13 +91,20 @@ def aggregate_session_feedback(
     # Actionable recommendations
     recommendations = []
 
-    # 1. Coding recommendation
-    if tech_avg < 75.0:
+    # 1. Technical Coding vs Behavioral recommendation
+    if tech_avg is not None and tech_avg < 75.0:
         recommendations.append({
             "title": "Algorithmic Problem-Solving Practice",
             "description": "Strengthen technical data structures and core algorithm patterns in the Coding Assessment Sandbox.",
             "action_type": "coding",
             "link": "/coding",
+        })
+    elif tech_avg is None and (is_pure_behavioral or comm_avg < 80.0):
+        recommendations.append({
+            "title": "STAR Storytelling & Impact Articulation",
+            "description": "Practice structuring behavioral examples with clear Situation, Task, Action, and measurable Results.",
+            "action_type": "interview",
+            "link": "/interview",
         })
 
     # 2. Resume / ATS recommendation

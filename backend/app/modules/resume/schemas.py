@@ -14,6 +14,8 @@ class ResumeOut(BaseModel):
     created_at: datetime
 
     extraction_status: str
+    verification_status: str = "pending"
+    verification_details_json: Optional[Dict[str, Any]] = None
     character_count: Optional[int] = None
     word_count: Optional[int] = None
 
@@ -28,6 +30,8 @@ class ResumeListOut(BaseModel):
 class ResumeTextOut(BaseModel):
     id: UUID
     extraction_status: str
+    verification_status: str = "pending"
+    verification_details_json: Optional[Dict[str, Any]] = None
     raw_text: Optional[str] = None
     character_count: Optional[int] = None
     word_count: Optional[int] = None

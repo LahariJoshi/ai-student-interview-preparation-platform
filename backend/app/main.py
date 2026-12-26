@@ -1,5 +1,7 @@
 import sys
 import asyncio
+import threading
+from contextlib import asynccontextmanager
 
 if sys.platform == "win32":
     try:
@@ -18,11 +20,67 @@ from app.modules.coding.router import router as coding_router
 from app.modules.interview.router import router as interview_router
 from app.modules.dashboard.router import router as dashboard_router
 
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """
+    FastAPI lifespan context manager handling application startup and shutdown.
+    Coordinates Resume/ATS Ollama warm-up first and SentenceTransformer ATS prewarm
+    second (non-blocking) to avoid CPU and memory contention at boot.
+    """
+    from app.modules.resume.services.llm.client import close_shared_resume_ollama_clients
+    from app.modules.resume.services.llm.warmup import (
+        start_resume_ollama_warmup,
+        stop_resume_ollama_warmup,
+    )
+
+    ollama_task = None
+    try:
+        ollama_task = start_resume_ollama_warmup()
+    except Exception:
+        ollama_task = None
+
+    async def _coordinated_ats_prewarm() -> None:
+        if ollama_task is not None:
+            try:
+                await ollama_task
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                pass
+        try:
+            from app.modules.ats.services.semantic_analyzer import get_model
+
+            await asyncio.to_thread(get_model)
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            pass
+
+    ats_prewarm_task = asyncio.create_task(
+        _coordinated_ats_prewarm(),
+        name="ats-model-prewarm",
+    )
+
+    try:
+        yield
+    finally:
+        if not ats_prewarm_task.done():
+            ats_prewarm_task.cancel()
+            try:
+                await ats_prewarm_task
+            except asyncio.CancelledError:
+                pass
+        await stop_resume_ollama_warmup()
+        await close_shared_resume_ollama_clients()
+
+
 app = FastAPI(
     title=settings.PROJECT_NAME,
     version="1.0.0",
     docs_url="/docs",
     redoc_url="/redoc",
+    lifespan=lifespan,
 )
 
 # CORS Middleware (crucial for credentialed HTTP-Only cookies)
@@ -48,21 +106,6 @@ app.include_router(ats_router, prefix=settings.API_V1_STR)
 app.include_router(coding_router, prefix=settings.API_V1_STR)
 app.include_router(interview_router, prefix=settings.API_V1_STR)
 app.include_router(dashboard_router, prefix=settings.API_V1_STR)
-
-
-import threading
-
-
-@app.on_event("startup")
-def preload_ats_model():
-    def _warmup():
-        try:
-            from app.modules.ats.services.semantic_analyzer import get_model
-            get_model()
-        except Exception:
-            pass
-
-    threading.Thread(target=_warmup, daemon=True, name="ats-model-prewarm").start()
 
 
 @app.get("/")

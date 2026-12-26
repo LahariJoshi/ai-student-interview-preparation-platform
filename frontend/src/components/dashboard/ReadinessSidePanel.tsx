@@ -7,6 +7,7 @@ import { ArrowRight, CheckCircle2, AlertCircle } from "lucide-react";
 interface ReadinessSidePanelProps {
   score: number;
   atsScore?: number | null;
+  resumeQualityScore?: number | null;
   codingAccuracy?: number;
   interviewScore?: number | null;
 }
@@ -14,6 +15,7 @@ interface ReadinessSidePanelProps {
 export default function ReadinessSidePanel({
   score,
   atsScore,
+  resumeQualityScore,
   codingAccuracy = 75,
   interviewScore,
 }: ReadinessSidePanelProps) {
@@ -39,6 +41,14 @@ export default function ReadinessSidePanel({
       status: (atsScore || 0) >= 70 ? "good" : "warning",
     },
     {
+      label: "Resume Quality",
+      value:
+        resumeQualityScore !== null && resumeQualityScore !== undefined
+          ? `${Math.round(resumeQualityScore)}%`
+          : "Pending",
+      status: (resumeQualityScore || 0) >= 70 ? "good" : "warning",
+    },
+    {
       label: "DSA Problem Solving",
       value: `${Math.round(codingAccuracy)}%`,
       status: codingAccuracy >= 60 ? "good" : "warning",
@@ -47,11 +57,6 @@ export default function ReadinessSidePanel({
       label: "Mock Interview Delivery",
       value: interviewScore !== null && interviewScore !== undefined ? `${Math.round(interviewScore)}%` : "Pending",
       status: (interviewScore || 0) >= 70 ? "good" : "warning",
-    },
-    {
-      label: "Behavioral & Soft Skills",
-      value: "80%",
-      status: "good",
     },
   ];
 

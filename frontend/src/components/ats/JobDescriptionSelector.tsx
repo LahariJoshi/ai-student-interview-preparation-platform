@@ -1,42 +1,101 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "@/lib/api";
-import { Briefcase, Loader2, AlertCircle, CheckCircle2 } from "lucide-react";
+import { Briefcase, CheckCircle2 } from "lucide-react";
 import { JobDescription, JobDescriptionListResponse } from "@/types/ats";
 
 interface JobDescriptionSelectorProps {
   selectedJobDescriptionId: string | null;
-  onSelect: (jobDescriptionId: string) => void;
+  onSelect: (jobDescriptionId: string | null) => void;
+  refreshKey?: number;
+  onJobDescriptionsLoaded?: (jobDescriptions: JobDescription[]) => void;
+  externalJobDescriptions?: JobDescription[];
+  externalLoading?: boolean;
+  externalError?: string | null;
 }
 
 export default function JobDescriptionSelector({
   selectedJobDescriptionId,
   onSelect,
+  refreshKey = 0,
+  onJobDescriptionsLoaded,
+  externalJobDescriptions,
+  externalLoading,
+  externalError,
 }: JobDescriptionSelectorProps) {
-  const [jobDescriptions, setJobDescriptions] = useState<JobDescription[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [internalJobDescriptions, setInternalJobDescriptions] = useState<JobDescription[]>([]);
+  const [internalLoading, setInternalLoading] = useState(externalJobDescriptions === undefined);
+  const [internalError, setInternalError] = useState<string | null>(null);
 
-  useEffect(() => {
-    fetchJobDescriptions();
+  const selectedIdRef = useRef(selectedJobDescriptionId);
+  const onSelectRef = useRef(onSelect);
+  const onLoadedRef = useRef(onJobDescriptionsLoaded);
+  const mountedRef = useRef(true);
+
+  selectedIdRef.current = selectedJobDescriptionId;
+  onSelectRef.current = onSelect;
+  onLoadedRef.current = onJobDescriptionsLoaded;
+
+  const isControlled = externalJobDescriptions !== undefined;
+  const jobDescriptions = isControlled ? externalJobDescriptions : internalJobDescriptions;
+  const isLoading = isControlled ? Boolean(externalLoading) : internalLoading;
+  const error = isControlled ? externalError ?? null : internalError;
+
+  const syncSelection = useCallback((list: JobDescription[]) => {
+    const currentSelected = selectedIdRef.current;
+    if (list.length === 0) {
+      if (currentSelected !== null) {
+        onSelectRef.current(null);
+      }
+    } else if (!currentSelected || !list.some((j) => j.id === currentSelected)) {
+      onSelectRef.current(list[0].id);
+    }
   }, []);
 
-  const fetchJobDescriptions = async () => {
-    setIsLoading(true);
-    setError(null);
+  const fetchJobDescriptions = useCallback(async (signal?: AbortSignal) => {
+    setInternalLoading(true);
+    setInternalError(null);
     try {
-      const data = await apiFetch<JobDescriptionListResponse>("/ats/job-descriptions");
-      setJobDescriptions(data.job_descriptions || []);
-      if (!selectedJobDescriptionId && data.job_descriptions && data.job_descriptions.length > 0) {
-        onSelect(data.job_descriptions[0].id);
-      }
+      const data = await apiFetch<JobDescriptionListResponse>(`/ats/job-descriptions?t=${Date.now()}`, {
+        cache: "no-store",
+        signal,
+      });
+      if (!mountedRef.current || signal?.aborted) return;
+      const list = data.job_descriptions || [];
+      setInternalJobDescriptions(list);
+      onLoadedRef.current?.(list);
+      syncSelection(list);
     } catch (err: any) {
-      setError(err.message || "Failed to load job descriptions.");
+      if (!mountedRef.current || err?.name === "AbortError") return;
+      setInternalError(err.message || "Failed to load job descriptions.");
+      setInternalJobDescriptions([]);
+      onLoadedRef.current?.([]);
+      if (selectedIdRef.current !== null) {
+        onSelectRef.current(null);
+      }
     } finally {
-      setIsLoading(false);
+      if (mountedRef.current) {
+        setInternalLoading(false);
+      }
     }
-  };
+  }, [syncSelection]);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    if (isControlled) {
+      syncSelection(externalJobDescriptions || []);
+      return () => {
+        mountedRef.current = false;
+      };
+    }
+    const controller = new AbortController();
+    fetchJobDescriptions(controller.signal);
+    return () => {
+      mountedRef.current = false;
+      controller.abort();
+    };
+  }, [isControlled, externalJobDescriptions, fetchJobDescriptions, syncSelection, refreshKey]);
 
   return (
     <div className="bg-white rounded-2xl p-6 shadow-card border border-[#E5E9EF] space-y-4">

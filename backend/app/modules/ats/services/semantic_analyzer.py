@@ -1,4 +1,5 @@
 import hashlib
+import math
 import threading
 from collections import OrderedDict
 from typing import Dict, Any, Optional
@@ -96,6 +97,9 @@ def calculate_semantic_similarity(
         resume_embedding,
         jd_embedding,
     ).item()
+
+    if not math.isfinite(similarity):
+        similarity = 0.0
 
     similarity = max(0.0, min(1.0, similarity))
 

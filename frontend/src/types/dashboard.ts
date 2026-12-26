@@ -1,6 +1,7 @@
 export interface MetricSummary {
   ats_score: number | null;
   ats_source: string | null;
+  resume_quality_score?: number | null;
   coding_solved: number;
   coding_total: number;
   coding_attempted: number;
@@ -62,7 +63,7 @@ export interface SkillDevelopmentData {
 
 export interface DashboardAssessmentRecord {
   id: string;
-  type: "ATS Analysis" | "Coding Assessment" | "Mock Interview";
+  type: "ATS Analysis" | "Resume Quality" | "Coding Assessment" | "Mock Interview";
   title: string;
   date: string;
   iso_date: string;

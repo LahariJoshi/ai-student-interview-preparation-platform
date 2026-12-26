@@ -1,0 +1,33 @@
+{
+  "schema_version": "1.0.0",
+  "target_totals": {
+    "documents": 60,
+    "pairs": 24
+  },
+  "splits": {
+    "development": {
+      "documents": 20,
+      "pairs": 8,
+      "provenance": "synthetic",
+      "real_annotations_present": false
+    },
+    "calibration": {
+      "documents": 0,
+      "pairs": 0,
+      "provenance": "awaiting_anonymized_real",
+      "real_annotations_present": false
+    },
+    "holdout": {
+      "documents": 0,
+      "pairs": 0,
+      "provenance": "untouched_awaiting_anonymized_real",
+      "real_annotations_present": false
+    }
+  },
+  "real_human_annotations_available": false,
+  "missing_data_report": [
+    "Dual human annotator ratings (10 rubric dimensions) are pending across all splits.",
+    "Calibration split (20 anonymized real documents, 8 pairs) is pending authorized collection.",
+    "Holdout split (20 anonymized real documents, 8 pairs) is pending authorized collection."
+  ]
+}

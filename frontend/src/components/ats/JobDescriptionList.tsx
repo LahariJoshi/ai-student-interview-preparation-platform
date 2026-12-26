@@ -8,45 +8,72 @@ import { JobDescription, JobDescriptionListResponse } from "@/types/ats";
 interface JobDescriptionListProps {
   refreshKey: number;
   onDeleted: (jobDescriptionId: string) => void;
+  externalJobDescriptions?: JobDescription[];
+  externalLoading?: boolean;
+  externalError?: string | null;
 }
 
 export default function JobDescriptionList({
   refreshKey,
   onDeleted,
+  externalJobDescriptions,
+  externalLoading,
+  externalError,
 }: JobDescriptionListProps) {
-  const [jobDescriptions, setJobDescriptions] = useState<JobDescription[]>([]);
-  const [isLoading, setIsLoading] = useState(true);
+  const [internalJobDescriptions, setInternalJobDescriptions] = useState<JobDescription[]>([]);
+  const [internalLoading, setInternalLoading] = useState(externalJobDescriptions === undefined);
   const [deletingId, setDeletingId] = useState<string | null>(null);
-  const [error, setError] = useState("");
+  const [internalError, setInternalError] = useState("");
+  const [deleteError, setDeleteError] = useState("");
 
-  const fetchJobDescriptions = async () => {
+  const isControlled = externalJobDescriptions !== undefined;
+  const jobDescriptions = isControlled ? externalJobDescriptions : internalJobDescriptions;
+  const isLoading = isControlled ? Boolean(externalLoading) : internalLoading;
+  const error = deleteError || (isControlled ? externalError || "" : internalError);
+
+  const fetchJobDescriptions = async (signal?: AbortSignal) => {
     try {
-      setIsLoading(true);
-      setError("");
-      const response = await apiFetch<JobDescriptionListResponse>("/ats/job-descriptions");
-      setJobDescriptions(response.job_descriptions || []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to load job descriptions.");
+      setInternalLoading(true);
+      setInternalError("");
+      const response = await apiFetch<JobDescriptionListResponse>("/ats/job-descriptions", {
+        signal,
+      });
+      if (!signal?.aborted) {
+        setInternalJobDescriptions(response.job_descriptions || []);
+      }
+    } catch (err: any) {
+      if (err?.name !== "AbortError") {
+        setInternalError(err instanceof Error ? err.message : "Failed to load job descriptions.");
+      }
     } finally {
-      setIsLoading(false);
+      if (!signal?.aborted) {
+        setInternalLoading(false);
+      }
     }
   };
 
   useEffect(() => {
-    fetchJobDescriptions();
-  }, [refreshKey]);
+    if (isControlled) {
+      return;
+    }
+    const controller = new AbortController();
+    fetchJobDescriptions(controller.signal);
+    return () => controller.abort();
+  }, [isControlled, refreshKey]);
 
   const handleDelete = async (jobDescriptionId: string) => {
     try {
       setDeletingId(jobDescriptionId);
-      setError("");
+      setDeleteError("");
       await apiFetch<{ message: string }>(`/ats/job-descriptions/${jobDescriptionId}`, {
         method: "DELETE",
       });
-      setJobDescriptions((current) => current.filter((job) => job.id !== jobDescriptionId));
+      if (!isControlled) {
+        setInternalJobDescriptions((current) => current.filter((job) => job.id !== jobDescriptionId));
+      }
       onDeleted(jobDescriptionId);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to delete job description.");
+      setDeleteError(err instanceof Error ? err.message : "Failed to delete job description.");
     } finally {
       setDeletingId(null);
     }

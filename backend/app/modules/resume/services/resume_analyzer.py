@@ -4,7 +4,7 @@ deterministic resume analysis. No LLMs, no external APIs.
 """
 
 from datetime import datetime, timezone
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from app.modules.resume.services.section_detector import detect_sections
 from app.modules.resume.services.contact_detector import detect_contact
@@ -31,6 +31,8 @@ def analyze_resume(
     raw_text: str,
     word_count: int,
     character_count: int,
+    *,
+    contact_metadata: Optional[Dict[str, bool]] = None,
 ) -> Dict[str, Any]:
     """
     Run all M3 and M4 sub-services on the raw resume text.
@@ -47,7 +49,7 @@ def analyze_resume(
     sections = detect_sections(raw_text)
 
     # 2. Detect contact information
-    contact = detect_contact(raw_text)
+    contact = detect_contact(raw_text, contact_metadata=contact_metadata)
 
     # 3. Detect categorized skills
     skills = detect_skills(raw_text)

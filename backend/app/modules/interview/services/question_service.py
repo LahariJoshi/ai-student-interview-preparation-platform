@@ -21,17 +21,22 @@ async def generate_interview_questions(
     skills: List[str],
     resume_skills: Optional[List[str]] = None,
     resume_projects: Optional[List[str]] = None,
+    resume_summary: Optional[str] = None,
     total_questions: int = 5,
 ) -> List[Dict[str, Any]]:
     """Generate or retrieve structured interview questions customized to candidate specs."""
     provider = get_llm_provider()
 
-    # 1. Fetch base questions from provider
+    # Combine custom skills with verified resume skills for broad coverage
+    active_skills = list(set((skills or []) + (resume_skills or [])))
+
+    # 1. Fetch base questions from provider (passing grounded candidate resume context)
     base_questions = await provider.generate_questions(
         role=role,
         interview_type=interview_type,
         experience_level=experience_level,
-        skills=skills,
+        skills=active_skills or skills,
+        resume_summary=resume_summary,
         count=total_questions,
     )
 

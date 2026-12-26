@@ -156,12 +156,18 @@ async def test_complete_member2_e2e_flow(async_client: AsyncClient, db_session: 
     assert sub_data["result"]["passed_test_cases"] == 2
     assert sub_data["result"]["total_test_cases"] == 2
 
-    # Verify hidden test case output is redacted in the returned test_case_results
+    # Verify hidden test case I/O, metadata, and status are redacted in the returned test_case_results
     test_results = sub_data["result"]["test_case_results"]
     hidden_result = next(tr for tr in test_results if not tr["is_sample"])
-    assert hidden_result["passed"] is True
+    assert hidden_result["test_case_id"] is None
+    assert hidden_result["order_index"] is None
+    assert hidden_result["execution_time_ms"] is None
+    assert hidden_result["passed"] is None
+    assert hidden_result["verdict"] is None
     assert hidden_result["expected_output"] is None
     assert hidden_result["input_data"] is None
+    assert hidden_result["actual_output"] is None
+    assert hidden_result["error_message"] is None
 
     # -------------------------------------------------------------------------
     # 7. Database Result Persistence

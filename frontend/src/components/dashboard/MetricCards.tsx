@@ -5,6 +5,7 @@ import { FileText, Code2, Mic, Award, TrendingUp, Sparkles } from "lucide-react"
 
 export interface MetricData {
   atsScore: number | null;
+  resumeQualityScore?: number | null;
   codingSolved: number;
   codingTotal: number;
   codingAccuracy: number;
@@ -63,15 +64,22 @@ export default function MetricCards({ data, isLoading }: MetricCardsProps) {
         </div>
 
         {/* Subtext Status */}
-        <div className="flex items-center gap-1.5 text-[11px] text-[#BCD3E6]">
-          <TrendingUp className="w-3.5 h-3.5 text-[#F5A623]" />
-          <span>
-            {data.atsScore !== null
-              ? data.atsScore >= 75
-                ? "Optimal match for target roles"
-                : "Needs keyword optimization"
-              : "Upload resume to calculate"}
-          </span>
+        <div className="flex items-center justify-between gap-1.5 text-[11px] text-[#BCD3E6]">
+          <div className="flex items-center gap-1.5 min-w-0 truncate">
+            <TrendingUp className="w-3.5 h-3.5 text-[#F5A623] shrink-0" />
+            <span className="truncate">
+              {data.atsScore !== null
+                ? data.atsScore >= 75
+                  ? "Optimal match for target roles"
+                  : "Needs keyword optimization"
+                : "Run ATS match to calculate"}
+            </span>
+          </div>
+          {data.resumeQualityScore !== null && data.resumeQualityScore !== undefined && (
+            <span className="shrink-0 text-[10px] font-semibold text-[#F5A623]">
+              Quality: {Math.round(data.resumeQualityScore)}%
+            </span>
+          )}
         </div>
       </div>
 

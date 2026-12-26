@@ -1,0 +1,70 @@
+{
+    "schema_version":  1,
+    "generated_at":  "2026-12-01T10:27:54Z",
+    "images":  {
+                   "python":  {
+                                  "tag":  "interviewready/sandbox-python:1.0.0",
+                                  "base_image_ref":  "python:3.12.9-slim-bookworm@sha256:48a11b7ba705fd53bf15248d1f94d36c39549903c5d59edcfa2f3f84126e7b44",
+                                  "base_image_digest":  "sha256:48a11b7ba705fd53bf15248d1f94d36c39549903c5d59edcfa2f3f84126e7b44",
+                                  "image_id":  "sha256:71f0fe00a4855127b3b122181e025a26c3dd57c9262bea4038ae0d9e217ddc3f",
+                                  "repo_tags":  [
+                                                    "interviewready/sandbox-python:1.0.0"
+                                                ],
+                                  "repo_digests":  [
+                                                       "interviewready/sandbox-python@sha256:71f0fe00a4855127b3b122181e025a26c3dd57c9262bea4038ae0d9e217ddc3f"
+                                                   ],
+                                  "os":  "linux",
+                                  "architecture":  "amd64",
+                                  "size_bytes":  186173203,
+                                  "default_user":  "10001:10001"
+                              },
+                   "node":  {
+                                "tag":  "interviewready/sandbox-node:1.0.0",
+                                "base_image_ref":  "node:22.14.0-alpine@sha256:9bef0ef1e268f60627da9ba7d7605e8831d5b56ad07487d24d1aa386336d1944",
+                                "base_image_digest":  "sha256:9bef0ef1e268f60627da9ba7d7605e8831d5b56ad07487d24d1aa386336d1944",
+                                "image_id":  "sha256:f82ce480d9f44ed4100264849f1592a2e7462d9df408edf526fb727a2d302a53",
+                                "repo_tags":  [
+                                                  "interviewready/sandbox-node:1.0.0"
+                                              ],
+                                "repo_digests":  [
+                                                     "interviewready/sandbox-node@sha256:f82ce480d9f44ed4100264849f1592a2e7462d9df408edf526fb727a2d302a53"
+                                                 ],
+                                "os":  "linux",
+                                "architecture":  "amd64",
+                                "size_bytes":  224138491,
+                                "default_user":  "10001:10001"
+                            },
+                   "java":  {
+                                "tag":  "interviewready/sandbox-java:1.0.0",
+                                "base_image_ref":  "eclipse-temurin:17.0.14_7-jdk-alpine@sha256:b16e661d76d3af0d226d0585063dbcafe7fb8a4ef31cfcaaec71d39c41269420",
+                                "base_image_digest":  "sha256:b16e661d76d3af0d226d0585063dbcafe7fb8a4ef31cfcaaec71d39c41269420",
+                                "image_id":  "sha256:a378fceca4edf80d9f8994f74fac9044c27ae59cafa204086959afbcd2ef4567",
+                                "repo_tags":  [
+                                                  "interviewready/sandbox-java:1.0.0"
+                                              ],
+                                "repo_digests":  [
+                                                     "interviewready/sandbox-java@sha256:a378fceca4edf80d9f8994f74fac9044c27ae59cafa204086959afbcd2ef4567"
+                                                 ],
+                                "os":  "linux",
+                                "architecture":  "amd64",
+                                "size_bytes":  505235640,
+                                "default_user":  "10001:10001"
+                            },
+                   "cpp":  {
+                               "tag":  "interviewready/sandbox-cpp:1.0.0",
+                               "base_image_ref":  "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+                               "base_image_digest":  "sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
+                               "image_id":  "sha256:71e586c6d8f9f8653345197e1483695e65dc750a72e15106010c94bb4288aa9d",
+                               "repo_tags":  [
+                                                 "interviewready/sandbox-cpp:1.0.0"
+                                             ],
+                               "repo_digests":  [
+                                                    "interviewready/sandbox-cpp@sha256:71e586c6d8f9f8653345197e1483695e65dc750a72e15106010c94bb4288aa9d"
+                                                ],
+                               "os":  "linux",
+                               "architecture":  "amd64",
+                               "size_bytes":  455540834,
+                               "default_user":  "10001:10001"
+                           }
+               }
+}

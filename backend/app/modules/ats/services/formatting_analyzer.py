@@ -34,9 +34,19 @@ def analyze_formatting(
     missing_sections: List[str] = []
 
     points_per_section = 20.0 / len(CORE_SECTIONS)
+    has_practical_experience = bool(
+        sections.get("experience", False)
+        or sections.get("internships", False)
+        or sections.get("projects", False)
+    )
 
     for section in CORE_SECTIONS:
-        if sections.get(section, False):
+        if section == "experience":
+            if has_practical_experience:
+                section_score += points_per_section
+            else:
+                missing_sections.append(section)
+        elif sections.get(section, False):
             section_score += points_per_section
         else:
             missing_sections.append(section)

@@ -288,3 +288,238 @@ async def test_coding_progress_and_analytics_integration(
     assert len(hist) >= 1
     assert hist[0]["question_title"] == "Analytics Problem"
     assert hist[0]["verdict"] == "Accepted"
+
+
+async def test_step33_historical_malformed_result_json_sanitized_on_get(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+):
+    """Step 3.3: Legacy/poisoned CodingResult JSON & top-level error_message are fail-closed sanitized on GET."""
+    q = await create_test_question(db_session, "Legacy Redact Q", "legacy-redact-q")
+    cookies = await register_user(async_client, "legacy_reader@example.com")
+    me_res = await async_client.get("/api/v1/auth/me", cookies=cookies)
+    user_id = uuid.UUID(me_res.json()["id"])
+
+    sample_tc_id = str(uuid.uuid4())
+    hidden_tc_id = str(uuid.uuid4())
+
+    sub = CodingSubmission(
+        id=uuid.uuid4(),
+        user_id=user_id,
+        question_id=q.id,
+        language="python",
+        code="print('legacy')",
+        status="completed",
+    )
+    db_session.add(sub)
+    await db_session.flush()
+
+    poisoned_json = [
+        {
+            "test_case_id": sample_tc_id,
+            "order_index": 1,
+            "is_sample": True,
+            "passed": True,
+            "verdict": "Passed",
+            "execution_time_ms": 12.5,
+            "input_data": "3",
+            "expected_output": "6",
+            "actual_output": "6",
+            "error_message": None,
+            "secret_debug_key": "SHOULD_BE_DROPPED_SAMPLE",
+        },
+        {
+            "test_case_id": hidden_tc_id,
+            "order_index": 2,
+            "is_sample": False,
+            "passed": False,
+            "verdict": "Runtime Error",
+            "execution_time_ms": 88.4,
+            "input_data": "SECRET_HIDDEN_IN",
+            "expected_output": "SECRET_HIDDEN_OUT",
+            "actual_output": "SECRET_ACTUAL_OUT",
+            "error_message": "ValueError: SECRET_HIDDEN_STDERR",
+            "arbitrary_extra": {"nested": "LEAK"},
+        },
+        {
+            # Missing is_sample visibility flag -> fail closed as hidden
+            "test_case_id": str(uuid.uuid4()),
+            "order_index": 99,
+            "passed": True,
+            "verdict": "Passed",
+            "input_data": "MISSING_FLAG_INPUT",
+            "expected_output": "MISSING_FLAG_OUT",
+            "actual_output": "MISSING_FLAG_ACT",
+            "error_message": "MISSING_FLAG_ERR",
+        },
+        "malformed_non_dict_entry",
+    ]
+    res_row = CodingResult(
+        id=uuid.uuid4(),
+        submission_id=sub.id,
+        verdict="Runtime Error",
+        score=50.0,
+        passed_test_cases=1,
+        total_test_cases=2,
+        execution_time_ms=88.4,
+        memory_kb=12400.0,
+        error_message="ValueError: SECRET_HIDDEN_STDERR",
+        test_case_results_json=poisoned_json,
+    )
+    db_session.add(res_row)
+    await db_session.commit()
+
+    get_res = await async_client.get(f"/api/v1/coding/submissions/{sub.id}", cookies=cookies)
+    assert get_res.status_code == 200
+    raw_text = get_res.text
+    for forbidden in (
+        "SECRET_HIDDEN_IN",
+        "SECRET_HIDDEN_OUT",
+        "SECRET_ACTUAL_OUT",
+        "SECRET_HIDDEN_STDERR",
+        "SHOULD_BE_DROPPED_SAMPLE",
+        "arbitrary_extra",
+        "MISSING_FLAG_INPUT",
+        "MISSING_FLAG_OUT",
+        "MISSING_FLAG_ACT",
+        "MISSING_FLAG_ERR",
+        hidden_tc_id,
+    ):
+        assert forbidden not in raw_text
+
+    result = get_res.json()["result"]
+    assert result["verdict"] == "Runtime Error"
+    assert result["score"] == 50.0
+    assert result["passed_test_cases"] == 1
+    assert result["total_test_cases"] == 2
+    assert "protected assessment test case" in result["error_message"].lower()
+
+    tc_list = result["test_case_results"]
+    assert len(tc_list) == 4
+
+    # Sample preserves safe diagnostics without unknown keys
+    assert tc_list[0]["is_sample"] is True
+    assert tc_list[0]["test_case_id"] == sample_tc_id
+    assert tc_list[0]["input_data"] == "3"
+    assert tc_list[0]["expected_output"] == "6"
+    assert tc_list[0]["actual_output"] == "6"
+    assert "secret_debug_key" not in tc_list[0]
+
+    # Hidden, missing-flag, and malformed entries are fail-closed redacted
+    for idx in (1, 2, 3):
+        entry = tc_list[idx]
+        assert entry["is_sample"] is False
+        assert entry["test_case_id"] is None
+        assert entry["order_index"] is None
+        assert entry["execution_time_ms"] is None
+        assert entry["input_data"] is None
+        assert entry["expected_output"] is None
+        assert entry["actual_output"] is None
+        assert entry["error_message"] is None
+        assert entry["passed"] is None
+        assert entry["verdict"] is None
+
+
+async def test_step33_hidden_status_policy_prod_vs_dev_opt_in(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """Step 3.3: Enforce settings.should_expose_hidden_test_status() across default, production, and dev opt-in."""
+    from app.core.config import settings
+
+    q = await create_test_question(db_session, "Policy Toggle Q", "policy-toggle-q")
+    cookies = await register_user(async_client, "policy_toggle@example.com")
+    me_res = await async_client.get("/api/v1/auth/me", cookies=cookies)
+    user_id = uuid.UUID(me_res.json()["id"])
+
+    sub = CodingSubmission(
+        id=uuid.uuid4(),
+        user_id=user_id,
+        question_id=q.id,
+        language="python",
+        code="print(6)",
+        status="completed",
+    )
+    db_session.add(sub)
+    await db_session.flush()
+
+    res_row = CodingResult(
+        id=uuid.uuid4(),
+        submission_id=sub.id,
+        verdict="Wrong Answer",
+        score=50.0,
+        passed_test_cases=1,
+        total_test_cases=2,
+        execution_time_ms=15.0,
+        memory_kb=12400.0,
+        error_message="Output does not match expected output.",
+        test_case_results_json=[
+            {
+                "test_case_id": str(uuid.uuid4()),
+                "order_index": 1,
+                "is_sample": True,
+                "passed": True,
+                "verdict": "Passed",
+                "execution_time_ms": 10.0,
+                "input_data": "3",
+                "expected_output": "6",
+                "actual_output": "6",
+                "error_message": None,
+            },
+            {
+                "test_case_id": str(uuid.uuid4()),
+                "order_index": 2,
+                "is_sample": False,
+                "passed": False,
+                "verdict": "Wrong Answer",
+                "execution_time_ms": 15.0,
+                "input_data": "5",
+                "expected_output": "120",
+                "actual_output": "6",
+                "error_message": "Output does not match expected output.",
+            },
+        ],
+    )
+    db_session.add(res_row)
+    await db_session.commit()
+
+    # 1. Production even with EXPOSE_HIDDEN_TEST_CASE_STATUS=True -> should_expose_hidden_test_status() == False
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "EXPOSE_HIDDEN_TEST_CASE_STATUS", True)
+    assert settings.should_expose_hidden_test_status() is False
+
+    prod_res = await async_client.get(f"/api/v1/coding/submissions/{sub.id}", cookies=cookies)
+    assert prod_res.status_code == 200
+    prod_hidden = prod_res.json()["result"]["test_case_results"][1]
+    assert prod_hidden["is_sample"] is False
+    assert prod_hidden["passed"] is None
+    assert prod_hidden["verdict"] is None
+    assert prod_hidden["test_case_id"] is None
+    assert prod_hidden["execution_time_ms"] is None
+    assert prod_hidden["input_data"] is None
+    assert prod_hidden["expected_output"] is None
+    assert prod_hidden["actual_output"] is None
+
+    # 2. Development with opt-in EXPOSE_HIDDEN_TEST_CASE_STATUS=True -> exposes ONLY sanitized passed & verdict
+    monkeypatch.setattr(settings, "ENVIRONMENT", "development")
+    monkeypatch.setattr(settings, "EXPOSE_HIDDEN_TEST_CASE_STATUS", True)
+    assert settings.should_expose_hidden_test_status() is True
+
+    dev_res = await async_client.get(f"/api/v1/coding/submissions/{sub.id}", cookies=cookies)
+    assert dev_res.status_code == 200
+    dev_data = dev_res.json()["result"]
+    assert dev_data["score"] == 50.0
+    assert dev_data["passed_test_cases"] == 1
+    assert dev_data["total_test_cases"] == 2
+    dev_hidden = dev_data["test_case_results"][1]
+    assert dev_hidden["is_sample"] is False
+    assert dev_hidden["passed"] is False
+    assert dev_hidden["verdict"] == "Wrong Answer"
+    assert dev_hidden["test_case_id"] is None
+    assert dev_hidden["order_index"] is None
+    assert dev_hidden["execution_time_ms"] is None
+    assert dev_hidden["input_data"] is None
+    assert dev_hidden["expected_output"] is None
+    assert dev_hidden["actual_output"] is None
+    assert dev_hidden["error_message"] is None

@@ -1,102 +1,25 @@
-import re
 from typing import Dict
 
+from app.modules.resume.services.section_detector import (
+    SECTION_KEYWORDS,
+    _is_heading_like,
+    _normalise_heading,
+)
 
-SECTION_ALIASES = {
-    "contact": {
-        "contact",
-        "contact information",
-        "personal information",
-    },
-    "summary": {
-        "summary",
-        "professional summary",
-        "profile",
-        "professional profile",
-        "objective",
-        "career objective",
-        "about me",
-    },
-    "education": {
-        "education",
-        "academic background",
-        "academics",
-        "qualifications",
-    },
-    "skills": {
-        "skills",
-        "technical skills",
-        "technical skill",
-        "core competencies",
-        "key skills",
-        "technologies",
-    },
-    "projects": {
-        "projects",
-        "academic projects",
-        "personal projects",
-        "key projects",
-    },
-    "experience": {
-        "experience",
-        "work experience",
-        "professional experience",
-        "employment",
-    },
-    "internships": {
-        "internships",
-        "internship",
-        "training",
-    },
-    "certifications": {
-        "certifications",
-        "certificates",
-        "licenses",
-    },
-    "achievements": {
-        "achievements",
-        "awards",
-        "honors",
-    },
-    "publications": {
-        "publications",
-        "research",
-        "papers",
-    },
-    "extracurricular": {
-        "extracurricular",
-        "activities",
-        "clubs",
-        "volunteering",
-        "co-curricular",
-        "leadership",
-    },
+# Canonical shared mapping derived from SECTION_KEYWORDS so detection and extraction
+# remain strictly consistent across all 11 sections.
+SECTION_ALIASES: Dict[str, set[str]] = {
+    section: {alias.lower() for alias in aliases}
+    for section, aliases in SECTION_KEYWORDS.items()
 }
-
-
-def _normalise_heading(line: str) -> str:
-    """
-    Normalize a possible section heading.
-    """
-
-    line = line.strip()
-
-    # Remove markdown heading markers.
-    line = re.sub(r"^#+\s*", "", line)
-
-    # Remove common decoration.
-    line = line.strip(":-|•* ")
-
-    # Collapse repeated whitespace.
-    line = re.sub(r"\s+", " ", line)
-
-    return line.lower()
 
 
 def _heading_to_section(line: str) -> str | None:
     """
-    Return the canonical section name for a heading.
+    Return the canonical section name for a heading-like line.
     """
+    if not _is_heading_like(line):
+        return None
 
     normalized = _normalise_heading(line)
 

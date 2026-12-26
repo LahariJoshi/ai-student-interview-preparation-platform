@@ -5,11 +5,15 @@ from pydantic import BaseModel, Field
 class MetricSummaryOut(BaseModel):
     ats_score: Optional[float] = Field(
         None,
-        description="Latest ATS match score (0-100), or None if no scan performed."
+        description="Latest valid ATS match score (0-100), or None if no valid JD-backed ATS scan performed."
     )
     ats_source: Optional[str] = Field(
         None,
-        description="'ats_analysis' or 'resume_analysis' or None."
+        description="'ats_analysis' or None."
+    )
+    resume_quality_score: Optional[float] = Field(
+        None,
+        description="Latest valid Resume Quality score (0-100), kept separate from ATS match score."
     )
     coding_solved: int = Field(
         0,

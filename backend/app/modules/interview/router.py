@@ -39,6 +39,7 @@ from app.modules.interview.schemas import (
     AudioUploadResponse,
 )
 from app.modules.interview.services.question_service import generate_interview_questions
+from app.modules.interview.services.resume_context import extract_candidate_resume_context
 from app.modules.interview.services.evaluation_service import (
     evaluate_single_answer,
     aggregate_session_feedback,
@@ -73,6 +74,8 @@ async def create_interview_session(
     # 2. Check resume if linked
     resume_skills: List[str] = []
     resume_projects: List[str] = []
+    resume_summary: Optional[str] = None
+
     if data.resume_id:
         res_stmt = select(Resume).where(
             Resume.id == data.resume_id,
@@ -85,13 +88,11 @@ async def create_interview_session(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail="Selected resume not found or does not belong to you.",
             )
-        if resume.analysis and resume.analysis.skills:
-            if isinstance(resume.analysis.skills, dict):
-                for skill_list in resume.analysis.skills.values():
-                    if isinstance(skill_list, list):
-                        resume_skills.extend(skill_list)
-            elif isinstance(resume.analysis.skills, list):
-                resume_skills = resume.analysis.skills
+
+        resume_ctx = extract_candidate_resume_context(resume)
+        resume_skills = resume_ctx.get("skills", [])
+        resume_projects = resume_ctx.get("projects", [])
+        resume_summary = resume_ctx.get("summary")
 
     # Determine question count based on duration (1 question per ~3-4 mins, minimum 3, maximum 10)
     total_q = max(3, min(10, data.duration_minutes // 3))
@@ -104,6 +105,7 @@ async def create_interview_session(
         skills=data.custom_skills,
         resume_skills=resume_skills,
         resume_projects=resume_projects,
+        resume_summary=resume_summary,
         total_questions=total_q,
     )
 
@@ -267,14 +269,18 @@ async def submit_answer(
         answer_text=data.answer_text,
     )
 
-    # 5. Persist answer
+    # 5. Persist answer with evaluation source metadata
+    delivery_metrics = dict(data.delivery_metrics or {})
+    eval_source = eval_result.get("evaluation_source") or "offline_fallback"
+    delivery_metrics["evaluation_source"] = eval_source
+
     answer = InterviewAnswer(
         session_id=session.id,
         question_id=question.id,
         answer_text=data.answer_text,
         is_voice_response=data.is_voice_response,
         duration_seconds=data.duration_seconds,
-        delivery_metrics=data.delivery_metrics or {},
+        delivery_metrics=delivery_metrics,
         score=eval_result.get("score"),
         relevance_score=eval_result.get("relevance_score"),
         technical_accuracy_score=eval_result.get("technical_accuracy_score"),
@@ -438,6 +444,22 @@ async def get_interview_results(
         await db.commit()
         await db.refresh(session)
 
+    # Determine dominant/session-level evaluation source
+    sources = [
+        getattr(ans, "evaluation_source", None)
+        or (ans.delivery_metrics.get("evaluation_source") if ans.delivery_metrics else None)
+        for ans in session.answers
+    ]
+    valid_sources = [s for s in sources if s]
+    if not valid_sources:
+        session_eval_source = None
+    elif all(s == "ollama" for s in valid_sources):
+        session_eval_source = "ollama"
+    elif all(s == "offline_fallback" for s in valid_sources):
+        session_eval_source = "offline_fallback"
+    else:
+        session_eval_source = "hybrid"
+
     # Map answers in order
     return InterviewResultsResponse(
         session_id=session.id,
@@ -446,7 +468,7 @@ async def get_interview_results(
         experience_level=session.experience_level,
         status=session.status,
         overall_score=session.overall_score or 0.0,
-        technical_score=session.technical_score or 0.0,
+        technical_score=session.technical_score,
         communication_score=session.communication_score or 0.0,
         strengths=session.strengths or [],
         weaknesses=session.weaknesses or [],
@@ -454,6 +476,7 @@ async def get_interview_results(
         started_at=session.started_at,
         ended_at=session.ended_at,
         total_questions=session.total_questions,
+        evaluation_source=session_eval_source,
         questions=session.questions,
         answers=session.answers,
     )
