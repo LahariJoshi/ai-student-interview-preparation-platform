@@ -345,7 +345,7 @@ class MessageResponse(BaseModel):
 
 class CodingMetricsOut(BaseModel):
     execution_time_ms: float = 0.0
-    memory_kb: float = 12400.0
+    memory_kb: Optional[float] = None
 
 
 class NormalizedPerformanceResultOut(BaseModel):

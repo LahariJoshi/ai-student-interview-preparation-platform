@@ -69,6 +69,32 @@ class OllamaEvaluationResult(BaseModel):
     concepts_to_revise: List[str] = Field(default_factory=list, description="Missing or weak concepts to study.")
 
 
+class _OllamaTechnicalEvaluationSchema(BaseModel):
+    """Strict non-nullable technical accuracy schema for Ollama GBNF structured JSON."""
+
+    relevance_score: float = Field(..., ge=0.0, le=100.0)
+    technical_accuracy_score: float = Field(..., ge=0.0, le=100.0)
+    completeness_score: float = Field(..., ge=0.0, le=100.0)
+    clarity_score: float = Field(..., ge=0.0, le=100.0)
+    score: float = Field(..., ge=0.0, le=100.0)
+    detailed_feedback: str = Field(..., min_length=5)
+    improvement_tips: List[str] = Field(default_factory=list)
+    concepts_to_revise: List[str] = Field(default_factory=list)
+
+
+class _OllamaBehavioralEvaluationSchema(BaseModel):
+    """Behavioral/HR structured JSON schema with nullable technical accuracy."""
+
+    relevance_score: float = Field(..., ge=0.0, le=100.0)
+    technical_accuracy_score: Optional[float] = None
+    completeness_score: float = Field(..., ge=0.0, le=100.0)
+    clarity_score: float = Field(..., ge=0.0, le=100.0)
+    score: float = Field(..., ge=0.0, le=100.0)
+    detailed_feedback: str = Field(..., min_length=5)
+    improvement_tips: List[str] = Field(default_factory=list)
+    concepts_to_revise: List[str] = Field(default_factory=list)
+
+
 class OllamaLLMProvider(BaseLLMProvider):
     """Provider integrating local Ollama LLM runtime with fallback."""
 
@@ -81,16 +107,20 @@ class OllamaLLMProvider(BaseLLMProvider):
         eval_num_predict: Optional[int] = None,
         temperature: Optional[float] = None,
         num_ctx: Optional[int] = None,
+        think: Optional[bool] = None,
         fallback_provider: Optional[BaseLLMProvider] = None,
     ):
         self.base_url = (base_url or settings.OLLAMA_BASE_URL).rstrip("/")
         self.model = model or settings.OLLAMA_MODEL
         self.timeout_seconds = timeout_seconds if timeout_seconds is not None else settings.OLLAMA_TIMEOUT_SECONDS
+        self.gen_timeout_seconds = timeout_seconds if timeout_seconds is not None else getattr(settings, "OLLAMA_GEN_TIMEOUT_SECONDS", 150.0)
         self.gen_num_predict = gen_num_predict if gen_num_predict is not None else getattr(settings, "OLLAMA_GEN_NUM_PREDICT", 1024)
         self.eval_num_predict = eval_num_predict if eval_num_predict is not None else getattr(settings, "OLLAMA_EVAL_NUM_PREDICT", 512)
         self.temperature = temperature if temperature is not None else getattr(settings, "OLLAMA_TEMPERATURE", 0.2)
         self.num_ctx = num_ctx if num_ctx is not None else getattr(settings, "OLLAMA_NUM_CTX", 4096)
+        self.think: Optional[bool] = getattr(settings, "OLLAMA_THINK", False) if think is None else think
         self.fallback_provider = fallback_provider or OfflineDatasetLLMProvider()
+        self.last_generation_source: Optional[str] = None
 
     async def check_health(self) -> bool:
         """Check whether the local Ollama server is reachable and responsive."""
@@ -120,26 +150,31 @@ class OllamaLLMProvider(BaseLLMProvider):
         messages: List[Dict[str, str]],
         temperature: Optional[float] = None,
         num_predict: Optional[int] = None,
+        response_format: Any = "json",
+        timeout_seconds: Optional[float] = None,
     ) -> Dict[str, Any]:
         """Perform an asynchronous HTTP request to the Ollama /api/chat endpoint."""
         url = f"{self.base_url}/api/chat"
         temp = self.temperature if temperature is None else temperature
         predict = self.eval_num_predict if num_predict is None else num_predict
-        payload = {
+        effective_timeout = self.timeout_seconds if timeout_seconds is None else timeout_seconds
+        payload: Dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "stream": False,
-            "format": "json",
+            "format": response_format,
             "options": {
                 "temperature": temp,
                 "num_predict": predict,
                 "num_ctx": self.num_ctx,
             },
         }
+        if self.think is not None:
+            payload["think"] = bool(self.think)
 
         start_time = time.perf_counter()
         try:
-            async with httpx.AsyncClient(timeout=self.timeout_seconds) as client:
+            async with httpx.AsyncClient(timeout=effective_timeout) as client:
                 response = await client.post(url, json=payload)
                 response.raise_for_status()
                 data = response.json()
@@ -195,6 +230,7 @@ class OllamaLLMProvider(BaseLLMProvider):
                 messages=messages,
                 temperature=0.3,
                 num_predict=self.gen_num_predict,
+                timeout_seconds=self.gen_timeout_seconds,
             )
 
             # Accept both {"questions": [...]} and a direct list [...]
@@ -239,10 +275,12 @@ class OllamaLLMProvider(BaseLLMProvider):
 
             # Truncate to requested count if model generated extra
             selected = validated_questions[:count]
+            self.last_generation_source = "ollama"
             logger.info("Successfully generated %d interview questions via Ollama (%s).", len(selected), self.model)
             return selected
 
         except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPError, json.JSONDecodeError, ValidationError, ValueError) as exc:
+            self.last_generation_source = "offline_fallback"
             logger.warning(
                 "Ollama question generation unavailable or failed (%s: %s). Falling back to %s.",
                 type(exc).__name__,
@@ -313,11 +351,17 @@ class OllamaLLMProvider(BaseLLMProvider):
             {"role": "user", "content": user_content},
         ]
 
+        eval_schema = (
+            _OllamaBehavioralEvaluationSchema.model_json_schema()
+            if is_behavioral
+            else _OllamaTechnicalEvaluationSchema.model_json_schema()
+        )
         try:
             parsed = await self._call_ollama(
                 messages=messages,
                 temperature=0.1,
                 num_predict=self.eval_num_predict,
+                response_format=eval_schema,
             )
             validated = OllamaEvaluationResult(**parsed)
 
@@ -326,9 +370,30 @@ class OllamaLLMProvider(BaseLLMProvider):
                 if validated.technical_accuracy_score is not None and not is_behavioral
                 else None
             )
+            if not is_behavioral and tech_score is not None:
+                weighted_score = (
+                    0.25 * validated.relevance_score
+                    + 0.35 * tech_score
+                    + 0.20 * validated.completeness_score
+                    + 0.20 * validated.clarity_score
+                )
+            else:
+                weighted_score = (
+                    0.40 * validated.relevance_score
+                    + 0.35 * validated.completeness_score
+                    + 0.25 * validated.clarity_score
+                )
+
+            overall_score = round(validated.score, 1)
+            if overall_score <= 0.0 and weighted_score > 0.0:
+                overall_score = round(weighted_score, 1)
+                logger.warning(
+                    "Ollama returned score=0.0 despite positive sub-scores; reconciled composite score=%.1f.",
+                    overall_score,
+                )
 
             result = {
-                "score": round(validated.score, 1),
+                "score": overall_score,
                 "relevance_score": round(validated.relevance_score, 1),
                 "technical_accuracy_score": tech_score,
                 "completeness_score": round(validated.completeness_score, 1),

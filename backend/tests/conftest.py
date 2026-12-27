@@ -24,6 +24,7 @@ from app.modules.coding.services.evaluation_service import (
     get_execution_concurrency_snapshot,
     reap_quarantined_executions_once,
     reset_execution_concurrency_guard,
+    stop_quarantine_reaper,
 )
 from app.modules.resume.services.ollama_concurrency import (
     reset_resume_ollama_coordinator,
@@ -76,7 +77,7 @@ async def setup_database():
         await close_shared_resume_ollama_clients()
         reset_coding_rate_limiter()
         reset_resume_ollama_coordinator()
-        # Allow any just-finishing reaper pass to settle cleanly before verifying teardown
+        # Allow any just-finishing reaper pass to settle cleanly before stopping reaper thread
         for _ in range(10):
             reap_quarantined_executions_once()
             snap = get_execution_concurrency_snapshot()
@@ -87,6 +88,7 @@ async def setup_database():
             ):
                 break
             await asyncio.sleep(0.05)
+        stop_quarantine_reaper(timeout_sec=1.0, drain=True)
 
         try:
             reset_execution_concurrency_guard(force=False)

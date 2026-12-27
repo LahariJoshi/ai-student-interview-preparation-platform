@@ -1323,6 +1323,7 @@ async def test_cancellation_during_docker_execution_timeout_quarantines_and_reap
         patch("app.modules.coding.services.sandbox_runner.verify_docker_daemon_and_image", return_value=(True, "ok")),
         patch("app.modules.coding.services.sandbox_runner.run_streaming_subprocess", side_effect=_fake_stream),
         patch("app.modules.coding.services.sandbox_runner.force_remove_docker_container", side_effect=_blocking_cleanup),
+        patch("app.modules.coding.services.evaluation_service.force_remove_docker_container_detailed", return_value="cleanup_timeout"),
     ):
         t = asyncio.create_task(_run_and_cancel())
         await slot_entered.wait()
@@ -1338,16 +1339,21 @@ async def test_cancellation_during_docker_execution_timeout_quarantines_and_reap
         with pytest.raises(asyncio.CancelledError):
             await t
 
-    # Unconfirmed cleanup -> slot transitioned to QUARANTINED and eval_dir NOT deleted
-    snap_after = _assert_coordinator_invariants()
-    assert snap_after["active_executions"] == 1
-    assert snap_after["quarantined_count"] == 1
-    assert work_dir.exists()
+        # Unconfirmed cleanup -> slot transitioned to QUARANTINED and eval_dir NOT deleted
+        snap_after = _assert_coordinator_invariants()
+        assert snap_after["active_executions"] == 1
+        assert snap_after["quarantined_count"] == 1
+        assert work_dir.exists()
 
-    # Subsequent execution fails closed (503) while slot is quarantined
-    with pytest.raises(HTTPException) as exc_busy:
-        await evaluation_service._acquire_execution_slot_lease()
-    assert exc_busy.value.status_code == 503
+        # Subsequent execution fails closed (503) while Docker daemon remains unavailable for cleanup
+        unexpected_lease = None
+        try:
+            with pytest.raises(HTTPException) as exc_busy:
+                unexpected_lease = await evaluation_service._acquire_execution_slot_lease()
+            assert exc_busy.value.status_code == 503
+        finally:
+            if unexpected_lease is not None:
+                evaluation_service._release_lease(unexpected_lease)
 
     # Once Docker daemon recovers and reaper confirms removal -> dir cleaned & slot released!
     with patch("app.modules.coding.services.evaluation_service.force_remove_docker_container_detailed", return_value="confirmed_terminated"):
@@ -1398,7 +1404,7 @@ async def test_cancellation_during_docker_confirmed_cleanup_releases_immediately
         patch("app.modules.coding.services.sandbox_runner.force_remove_docker_container", side_effect=_ok_rm),
     ):
         t = asyncio.create_task(_run_and_cancel())
-        await stream_entered.wait()
+        await asyncio.wait_for(stream_entered.wait(), timeout=5.0)
         t.cancel()
         with pytest.raises(asyncio.CancelledError):
             await t
@@ -1410,3 +1416,42 @@ async def test_cancellation_during_docker_confirmed_cleanup_releases_immediately
     # Immediate cleanup runs in finally when termination IS confirmed
     evaluation_service._cleanup_eval_root(work_dir)
     assert not work_dir.exists()
+
+
+async def test_quarantine_reaper_shutdown_drains_and_stops_cleanly(tmp_path: Path):
+    """Verify stop_quarantine_reaper drains resolved quarantines, stops the thread cleanly, and allows restart."""
+    work_dir = tmp_path / "reaper_shutdown" / "build"
+    work_dir.mkdir(parents=True)
+    lease = await evaluation_service._acquire_execution_slot_lease()
+    slot_ctx = evaluation_service._ExecutionSlotContext(lease=lease, eval_root=work_dir)
+    tracker = evaluation_service.ExecutionAttemptTracker(
+        engine="docker",
+        container_name="ir_sbx_reaper_stop_test",
+        container_started=True,
+        termination_confirmed=False,
+        cleanup_status="cleanup_timeout",
+    )
+    tracker.worker_done_event.set()
+    slot_ctx.record_tracker(tracker)
+
+    with patch("app.modules.coding.services.evaluation_service.force_remove_docker_container_detailed", return_value="cleanup_timeout"):
+        evaluation_service._quarantine_execution(
+            slot_ctx=slot_ctx,
+            lease=lease,
+            tracker=tracker,
+            eval_root=work_dir,
+        )
+        assert _assert_coordinator_invariants()["quarantined_count"] == 1
+        drained_none = evaluation_service.stop_quarantine_reaper(timeout_sec=2.0, drain=True)
+        assert drained_none == 0
+        assert evaluation_service._reaper_thread is None
+        assert _assert_coordinator_invariants()["quarantined_count"] == 1
+
+    # Once Docker confirms container removal, drain resolves quarantine and releases slot cleanly
+    with patch("app.modules.coding.services.evaluation_service.force_remove_docker_container_detailed", return_value="confirmed_terminated"):
+        drained_one = evaluation_service.stop_quarantine_reaper(timeout_sec=2.0, drain=True)
+        assert drained_one == 1
+        snap = _assert_coordinator_invariants()
+        assert snap["active_executions"] == 0
+        assert snap["quarantined_count"] == 0
+        assert not work_dir.exists()

@@ -1175,3 +1175,76 @@ def test_live_docker_harmless_execution_and_isolation(tmp_path: Path):
     )
     assert j_exec.returncode == 0
     assert j_exec.stdout.strip() == "JAVA_OK"
+
+    # 5. Verify live Docker execution preserves valid outputs > 10,000 chars up to 64KB cap
+    out_ws = tmp_path / "out_20k"
+    out_ws.mkdir()
+    (out_ws / "main.py").write_text("import sys\nsys.stdout.write('A' * 20000)\n", encoding="utf-8")
+    out_runner = DockerSandboxRunner(app_settings=cfg, verify_manifest_digest=True)
+    res_20k = out_runner.run_sync(
+        CodeExecutionRequest(
+            language="python",
+            cmd=["python3", "/workspace/main.py"],
+            work_dir=str(out_ws),
+            timeout_sec=5.0,
+        )
+    )
+    assert res_20k.returncode == 0
+    assert res_20k.output_limit_exceeded is False
+    assert len(res_20k.stdout) == 20000
+    assert res_20k.stdout == "A" * 20000
+
+
+def test_streaming_output_preserves_full_64kb_without_10k_truncation(tmp_path: Path):
+    """Verify valid outputs up to 65,536 bytes are never silently truncated at 10,000 chars."""
+    # Below 10k, exact 10k, 20k, and exact 65,536-byte boundary must preserve full output
+    for length in (9999, 10000, 20000, 65536):
+        rc, out, err, timed_out, ole, _ = run_streaming_subprocess(
+            cmd=[sys.executable, "-c", f"import sys; sys.stdout.write('X' * {length})"],
+            cwd=str(tmp_path),
+            timeout_sec=5.0,
+            max_output_bytes=65536,
+        )
+        assert rc == 0 and timed_out is False and ole is False
+        assert err == ""
+        assert len(out) == length
+
+    # 65,537 bytes exceeds the 65,536-byte cap -> explicit OLE
+    rc_over, _, err_over, timed_over, ole_over, _ = run_streaming_subprocess(
+        cmd=[sys.executable, "-c", "import sys; sys.stdout.write('X' * 65537)"],
+        cwd=str(tmp_path),
+        timeout_sec=5.0,
+        max_output_bytes=65536,
+    )
+    assert rc_over == -1 and timed_over is False and ole_over is True
+    assert "Output Limit Exceeded" in err_over
+
+    # UTF-8 multibyte output (3-byte CJK chars): 12,000 chars = 36,000 bytes (< 65,536)
+    rc_u, out_u, _, _, ole_u, _ = run_streaming_subprocess(
+        cmd=[sys.executable, "-c", "import sys; sys.stdout.buffer.write(('界' * 12000).encode('utf-8'))"],
+        cwd=str(tmp_path),
+        timeout_sec=5.0,
+        max_output_bytes=65536,
+    )
+    assert rc_u == 0 and ole_u is False
+    assert out_u == "界" * 12000
+
+    # Combined stdout + stderr under cap preserves both >10k; over cap triggers OLE
+    rc_c, out_c, err_c, _, ole_c, _ = run_streaming_subprocess(
+        cmd=[sys.executable, "-c", "import sys; sys.stdout.write('A'*35000); sys.stderr.write('B'*20000)"],
+        cwd=str(tmp_path),
+        timeout_sec=5.0,
+        max_output_bytes=65536,
+    )
+    assert rc_c == 0 and ole_c is False
+    assert len(out_c) == 35000
+    assert len(err_c) == 20000
+
+    rc_co, _, err_co, _, ole_co, _ = run_streaming_subprocess(
+        cmd=[sys.executable, "-c", "import sys; sys.stdout.write('A'*35000); sys.stderr.write('B'*31000)"],
+        cwd=str(tmp_path),
+        timeout_sec=5.0,
+        max_output_bytes=65536,
+    )
+    assert rc_co == -1 and ole_co is True
+    assert "Output Limit Exceeded" in err_co

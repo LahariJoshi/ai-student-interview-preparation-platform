@@ -633,9 +633,9 @@ def run_streaming_subprocess(
             f"Output Limit Exceeded: Combined stdout and stderr exceeded maximum size limit of {limit_label}."
         )
     else:
-        stderr_str = stderr_bytes.decode("utf-8", errors="replace")[:10000]
+        stderr_str = stderr_bytes.decode("utf-8", errors="replace")
 
-    stdout_str = stdout_bytes.decode("utf-8", errors="replace")[:10000]
+    stdout_str = stdout_bytes.decode("utf-8", errors="replace")
     return returncode, stdout_str, stderr_str, timed_out, limit_exceeded, elapsed_ms
 
 

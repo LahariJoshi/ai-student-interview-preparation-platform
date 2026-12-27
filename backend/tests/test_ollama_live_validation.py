@@ -230,6 +230,7 @@ async def test_live_ollama_question_generation_and_latency():
     )
 
     assert len(questions) == 2
+    assert provider.last_generation_source == "ollama"
     for q in questions:
         assert "question_text" in q
         assert len(q["expected_key_points"]) >= 2
@@ -264,5 +265,7 @@ async def test_live_ollama_technical_evaluation_consistency():
         student_answer="A linked list is stored contiguously in memory and has faster random access than an array.",
     )
 
+    assert good_res["evaluation_source"] == "ollama"
+    assert bad_res["evaluation_source"] == "ollama"
     assert good_res["score"] > bad_res["score"]
     assert good_res["technical_accuracy_score"] > bad_res["technical_accuracy_score"]

@@ -234,8 +234,20 @@ export default function VoiceRecorder({
     // Upload audio for speech delivery metrics & transcription
     setIsProcessing(true);
     try {
+      const mimeLower = (audioBlob.type || "").toLowerCase();
+      let uploadFilename = "answer.webm";
+      if (mimeLower.includes("mp4") || mimeLower.includes("m4a")) {
+        uploadFilename = "answer.mp4";
+      } else if (mimeLower.includes("ogg")) {
+        uploadFilename = "answer.ogg";
+      } else if (mimeLower.includes("wav")) {
+        uploadFilename = "answer.wav";
+      } else if (mimeLower.includes("mpeg") || mimeLower.includes("mp3")) {
+        uploadFilename = "answer.mp3";
+      }
+
       const formData = new FormData();
-      formData.append("audio_file", audioBlob, "answer.webm");
+      formData.append("audio_file", audioBlob, uploadFilename);
       formData.append("duration_seconds", recordDuration.toString());
       formData.append("transcription_text", liveTranscript);
 

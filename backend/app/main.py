@@ -73,6 +73,12 @@ async def lifespan(app: FastAPI):
                 pass
         await stop_resume_ollama_warmup()
         await close_shared_resume_ollama_clients()
+        try:
+            from app.modules.coding.services.evaluation_service import stop_quarantine_reaper
+
+            await asyncio.to_thread(stop_quarantine_reaper, timeout_sec=2.0, drain=True)
+        except Exception:
+            pass
 
 
 app = FastAPI(

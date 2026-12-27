@@ -177,7 +177,63 @@ async def test_get_submission_score_endpoint(
     assert perf["execution_status"] == "Accepted"
     assert "coding_metrics" in perf
     assert perf["coding_metrics"]["execution_time_ms"] >= 0.0
-    assert perf["coding_metrics"]["memory_kb"] > 0
+    # Docker cgroup v2 measures real peak memory (> 0); unmeasured host/mock returns None (never 12400.0 placeholder)
+    mem_kb = perf["coding_metrics"]["memory_kb"]
+    assert mem_kb is None or (mem_kb > 0 and mem_kb != 12400.0)
+
+
+async def test_unmeasured_memory_returns_none_instead_of_hardcoded_default(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    monkeypatch,
+):
+    """When sandbox cannot report container peak memory (e.g. native binary or mock), memory_kb must be None."""
+    from unittest.mock import patch
+    from app.modules.coding.services.execution_policy import ExecutionPolicyDecision
+    from app.modules.coding.services.sandbox_runner import CodeExecutionResult
+
+    questions = await seed_questions(db_session)
+    q = questions["easy_array"]
+    cookies = await register_student(async_client, "mem_none_student@example.com")
+    db_session.add(
+        CodingTestCase(
+            id=uuid.uuid4(),
+            question_id=q.id,
+            input_data="2 3",
+            expected_output="5",
+            is_sample=True,
+            order_index=0,
+        )
+    )
+    await db_session.commit()
+
+    class MockNoMemRunner:
+        engine_name = "docker"
+
+        async def run(self, request):
+            if request.stage == "compile":
+                return CodeExecutionResult(0, "", "", False, False, False, 5.0, "docker", "cid")
+            return CodeExecutionResult(0, "5\n", "", False, False, False, 10.0, "docker", "cid")
+
+    with patch(
+        "app.modules.coding.services.evaluation_service.get_code_runner",
+        return_value=(MockNoMemRunner(), ExecutionPolicyDecision("docker", "cpp", False, "test")),
+    ):
+        sub_res = await async_client.post(
+            "/api/v1/coding/submissions?evaluate=true",
+            json={"question_id": str(q.id), "language": "cpp", "code": "#include <iostream>\nint main(){std::cout<<5;return 0;}"},
+            cookies=cookies,
+        )
+        assert sub_res.status_code == 201
+        sub_data = sub_res.json()
+        assert sub_data["result"]["memory_kb"] is None
+
+        score_res = await async_client.get(
+            f"/api/v1/coding/submissions/{sub_data['id']}/score",
+            cookies=cookies,
+        )
+        assert score_res.status_code == 200
+        assert score_res.json()["coding_metrics"]["memory_kb"] is None
 
 
 async def test_submission_score_user_isolation(

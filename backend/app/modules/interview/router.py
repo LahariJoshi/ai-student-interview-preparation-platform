@@ -45,6 +45,7 @@ from app.modules.interview.services.evaluation_service import (
     aggregate_session_feedback,
 )
 from app.modules.interview.services.voice_service import analyze_speech_delivery
+from app.modules.interview.services.audio_validation import validate_and_prepare_audio_upload
 
 router = APIRouter(prefix="/interviews", tags=["AI Mock Interview"])
 
@@ -327,22 +328,23 @@ async def upload_audio_answer(
             detail="Session not found or unauthorized.",
         )
 
-    # Validate file size (max configured MB)
+    # Validate filename, size, extension, binary signature, and storage containment
     content = await audio_file.read()
-    max_bytes = settings.MAX_AUDIO_SIZE_MB * 1024 * 1024
-    if len(content) > max_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
-            detail=f"Audio file exceeds maximum size limit of {settings.MAX_AUDIO_SIZE_MB}MB.",
-        )
+    filepath, _ = validate_and_prepare_audio_upload(
+        filename=audio_file.filename,
+        content=content,
+        max_size_mb=settings.MAX_AUDIO_SIZE_MB,
+        audio_dir=settings.INTERVIEW_AUDIO_DIR,
+        session_id=session.id,
+    )
 
-    # Save audio safely
-    audio_dir = settings.INTERVIEW_AUDIO_DIR
-    os.makedirs(audio_dir, exist_ok=True)
-    filename = f"{session.id}_{uuid.uuid4().hex[:8]}_{audio_file.filename}"
-    filepath = os.path.join(audio_dir, filename)
-    with open(filepath, "wb") as f:
-        f.write(content)
+    try:
+        with open(filepath, "wb") as f:
+            f.write(content)
+    except Exception:
+        if filepath.exists():
+            filepath.unlink(missing_ok=True)
+        raise
 
     # Transcribe text fallback or passed from Web Speech API
     transcript = transcription_text.strip() if transcription_text else "Voice answer recorded."

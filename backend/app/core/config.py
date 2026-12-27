@@ -79,11 +79,13 @@ class Settings(BaseSettings):
     # Local Open-Source LLM Settings (Ollama)
     OLLAMA_BASE_URL: str = "http://localhost:11434"
     OLLAMA_MODEL: str = "qwen3:4b"
-    OLLAMA_TIMEOUT_SECONDS: float = 90.0
+    OLLAMA_TIMEOUT_SECONDS: float = 120.0
+    OLLAMA_GEN_TIMEOUT_SECONDS: float = 150.0
     OLLAMA_GEN_NUM_PREDICT: int = 1024
     OLLAMA_EVAL_NUM_PREDICT: int = 512
     OLLAMA_TEMPERATURE: float = 0.2
     OLLAMA_NUM_CTX: int = 4096
+    OLLAMA_THINK: Optional[bool] = False
 
     # Resume & ATS Hybrid Ollama Settings
     RESUME_OLLAMA_MODEL: str = "gemma3:4b"

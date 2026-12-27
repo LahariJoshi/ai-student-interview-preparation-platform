@@ -170,7 +170,7 @@ export interface SubmissionListResponse {
 
 export interface CodingMetrics {
   execution_time_ms: number;
-  memory_kb: number;
+  memory_kb?: number | null;
 }
 
 export interface NormalizedPerformanceResult {

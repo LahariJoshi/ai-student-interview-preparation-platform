@@ -216,6 +216,25 @@ def outputs_match(actual: str, expected: str) -> bool:
 # ============================================================================
 
 HARNESS_DEFAULT_MAX_OUTPUT_BYTES = 65536
+_PEAK_MEM_MARKER_PREFIX = "__IR_PEAK_MEM_KB__:"
+_PEAK_MEM_MARKER_RE = re.compile(r"(?:^|\r?\n)__IR_PEAK_MEM_KB__:([0-9]+(?:\.[0-9]+)?)\r?\n?$")
+
+
+def _extract_harness_peak_memory(stderr_text: str) -> Tuple[str, Optional[float]]:
+    """Strip harness peak-memory control marker from stderr and parse measured KB if valid."""
+    if not stderr_text:
+        return stderr_text, None
+    match = _PEAK_MEM_MARKER_RE.search(stderr_text)
+    if not match:
+        return stderr_text, None
+    cleaned = stderr_text[:match.start()] + stderr_text[match.end():]
+    try:
+        kb_val = float(match.group(1))
+        if kb_val > 0.0:
+            return cleaned, round(kb_val, 1)
+    except ValueError:
+        pass
+    return cleaned, None
 
 
 def _get_configured_max_output_bytes() -> int:
@@ -287,13 +306,43 @@ class BoundedStringIO(io.StringIO):
             raise RuntimeError(f"Output Limit Exceeded: Standard output exceeded maximum size limit of {HARNESS_LIMIT_LABEL}.")
         return super().write(s)
 
+def _emit_peak_memory_kb(err_stream):
+    import os
+    try:
+        peak_path = "/sys/fs/cgroup/memory.peak"
+        if os.path.exists(peak_path):
+            with open(peak_path, "r", encoding="utf-8") as mf:
+                val = int(mf.read().strip())
+            if val > 0:
+                err_stream.write(f"\n__IR_PEAK_MEM_KB__:{val / 1024.0:.1f}\n")
+                return
+        if os.path.exists("/.dockerenv") and sys.platform.startswith("linux"):
+            import resource
+            kb_val = float(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+            if kb_val > 0.0:
+                err_stream.write(f"\n__IR_PEAK_MEM_KB__:{kb_val:.1f}\n")
+    except Exception:
+        pass
+
+
 def main():
     input_str = sys.stdin.read()
     captured_stdout = BoundedStringIO(max_bytes=HARNESS_MAX_OUTPUT_BYTES)
     real_stdout = sys.stdout
+    real_stderr = sys.stderr
     real_stdin = sys.stdin
     sys.stdout = captured_stdout
     sys.stdin = io.StringIO(input_str)
+    try:
+        _run_harness_body(input_str, captured_stdout, real_stdout, real_stdin)
+    finally:
+        sys.stdout = real_stdout
+        sys.stdin = real_stdin
+        if captured_stdout.total_bytes <= max(0, HARNESS_MAX_OUTPUT_BYTES - 64):
+            _emit_peak_memory_kb(real_stderr)
+
+
+def _run_harness_body(input_str, captured_stdout, real_stdout, real_stdin):
 
     user_globals = {
         "__name__": "__main__",
@@ -557,6 +606,7 @@ _quarantined_records: Dict[uuid.UUID, _QuarantineRecord] = {}
 _active_submission_claims: set[uuid.UUID] = set()
 
 _reaper_wakeup_event = threading.Event()
+_reaper_stop_event = threading.Event()
 _reaper_thread: Optional[threading.Thread] = None
 
 
@@ -810,24 +860,26 @@ def reap_quarantined_executions_once() -> int:
 
 def _quarantine_reaper_loop() -> None:
     backoff_sec = 2.0
-    while True:
+    while not _reaper_stop_event.is_set():
         with _state_lock:
             has_items = bool(_quarantined_records)
+            if not has_items:
+                _reaper_wakeup_event.clear()
+                backoff_sec = 2.0
         if not has_items:
-            _reaper_wakeup_event.clear()
-            with _state_lock:
-                if not _quarantined_records:
-                    backoff_sec = 2.0
             _reaper_wakeup_event.wait(timeout=30.0)
             continue
 
+        # Clear wakeup BEFORE sweeping so any concurrent quarantine signal during sweep is preserved.
+        _reaper_wakeup_event.clear()
         resolved = reap_quarantined_executions_once()
         if resolved > 0:
             backoff_sec = 2.0
             continue
 
+        if _reaper_stop_event.is_set():
+            break
         _reaper_wakeup_event.wait(timeout=backoff_sec)
-        _reaper_wakeup_event.clear()
         backoff_sec = min(30.0, backoff_sec * 2.0)
 
 
@@ -835,12 +887,37 @@ def _ensure_quarantine_reaper_started_locked() -> None:
     global _reaper_thread
     if _reaper_thread is not None and _reaper_thread.is_alive():
         return
+    _reaper_stop_event.clear()
     _reaper_thread = threading.Thread(
         target=_quarantine_reaper_loop,
         name="coding-quarantine-reaper",
         daemon=True,
     )
     _reaper_thread.start()
+
+
+def stop_quarantine_reaper(timeout_sec: float = 2.0, drain: bool = True) -> int:
+    """
+    Signal the coding quarantine reaper thread to stop cleanly, optionally running
+    a final synchronous sweep for resolved quarantined records, and join within timeout.
+    """
+    global _reaper_thread
+    _reaper_stop_event.set()
+    _reaper_wakeup_event.set()
+    with _state_lock:
+        thread = _reaper_thread
+
+    if thread is not None and thread is not threading.current_thread():
+        thread.join(timeout=max(0.0, float(timeout_sec)))
+        if not thread.is_alive():
+            with _state_lock:
+                if _reaper_thread is thread:
+                    _reaper_thread = None
+
+    resolved = 0
+    if drain:
+        resolved = reap_quarantined_executions_once()
+    return resolved
 
 
 def _quarantine_execution(
@@ -1394,7 +1471,9 @@ async def _execute_prepared_test_case(
             execution_time_ms=time_limit_sec * 1000,
         )
 
-    if res.output_limit_exceeded or "Output Limit Exceeded" in res.stderr:
+    cleaned_stderr, measured_mem_kb = _extract_harness_peak_memory(res.stderr)
+
+    if res.output_limit_exceeded or "Output Limit Exceeded" in cleaned_stderr:
         return _make_error_case_result(
             verdict="Output Limit Exceeded",
             error_message=f"Output limit exceeded (maximum {settings.CODING_MAX_OUTPUT_BYTES // 1024} KB).",
@@ -1417,18 +1496,18 @@ async def _execute_prepared_test_case(
     if res.returncode != 0:
         if lang == "python":
             verdict = "Runtime Error"
-            sample_err_msg = sanitize_traceback(res.stderr) or "Runtime error occurred during execution."
+            sample_err_msg = sanitize_traceback(cleaned_stderr) or "Runtime error occurred during execution."
         elif lang == "javascript":
-            verdict = "Compilation Error" if "SyntaxError" in res.stderr else "Runtime Error"
-            sample_err_msg = res.stderr.strip() or "JavaScript execution error."
+            verdict = "Compilation Error" if "SyntaxError" in cleaned_stderr else "Runtime Error"
+            sample_err_msg = cleaned_stderr.strip() or "JavaScript execution error."
         elif lang == "typescript":
-            verdict, sample_err_msg = _classify_typescript_failure(res.stderr)
+            verdict, sample_err_msg = _classify_typescript_failure(cleaned_stderr)
         elif lang == "java":
             verdict = "Runtime Error"
-            sample_err_msg = res.stderr.strip() or "Java runtime error."
+            sample_err_msg = cleaned_stderr.strip() or "Java runtime error."
         else:
             verdict = "Runtime Error"
-            sample_err_msg = res.stderr.strip() or "C++ runtime error."
+            sample_err_msg = cleaned_stderr.strip() or "C++ runtime error."
 
         if is_sample:
             err_msg = sample_err_msg
@@ -1437,7 +1516,7 @@ async def _execute_prepared_test_case(
         else:
             err_msg = HIDDEN_RUNTIME_ERROR_MESSAGE
 
-        return _make_error_case_result(
+        case_err = _make_error_case_result(
             verdict=verdict,
             error_message=err_msg,
             expected_output=expected_output,
@@ -1445,9 +1524,12 @@ async def _execute_prepared_test_case(
             is_sample=is_sample,
             execution_time_ms=res.elapsed_ms,
         )
+        if measured_mem_kb is not None:
+            case_err["_memory_kb"] = measured_mem_kb
+        return case_err
 
     passed = outputs_match(res.stdout, expected_output)
-    return {
+    case_out = {
         "passed": passed,
         "verdict": "Passed" if passed else "Wrong Answer",
         "execution_time_ms": res.elapsed_ms,
@@ -1456,6 +1538,9 @@ async def _execute_prepared_test_case(
         "input_data": input_data if is_sample else None,
         "error_message": None if passed else "Output does not match expected output.",
     }
+    if measured_mem_kb is not None:
+        case_out["_memory_kb"] = measured_mem_kb
+    return case_out
 
 
 async def execute_python_test_case(
@@ -1573,7 +1658,16 @@ try {
     }
 } catch (e) {
     console.error(e.stack || e.message);
-    process.exit(1);
+    process.exitCode = 1;
+} finally {
+    try {
+        if (totalStdoutBytes <= HARNESS_MAX_OUTPUT_BYTES - 64 && fs.existsSync('/sys/fs/cgroup/memory.peak')) {
+            const bytes = parseInt(fs.readFileSync('/sys/fs/cgroup/memory.peak', 'utf8').trim(), 10);
+            if (Number.isFinite(bytes) && bytes > 0) {
+                process.stderr.write(`\n__IR_PEAK_MEM_KB__:${(bytes / 1024.0).toFixed(1)}\n`);
+            }
+        }
+    } catch (_) {}
 }
 })();
 """
@@ -1898,6 +1992,14 @@ TS_RUNNER_TEMPLATE = r"""
             process.stdout.write(String(res));
         }
     }
+    try {
+        if (fs.existsSync('/sys/fs/cgroup/memory.peak')) {
+            const bytes = parseInt(fs.readFileSync('/sys/fs/cgroup/memory.peak', 'utf8').trim(), 10);
+            if (Number.isFinite(bytes) && bytes > 0) {
+                process.stderr.write(`\n__IR_PEAK_MEM_KB__:${(bytes / 1024.0).toFixed(1)}\n`);
+            }
+        }
+    } catch (_) {}
 })();
 """
 
@@ -2013,6 +2115,7 @@ async def _run_cases_with_session(
     time_limit_sec: float,
     include_hidden_io: bool,
     stringify_case_ids: bool,
+    peak_memories_out: Optional[List[float]] = None,
 ) -> Tuple[List[Dict[str, Any]], str, Optional[str]]:
     """
     Execute prepared session across all test cases, short-circuiting immediately on
@@ -2052,6 +2155,9 @@ async def _run_cases_with_session(
             is_sample=show_io,
             time_limit_sec=time_limit_sec,
         )
+        measured_mem = run_res.pop("_memory_kb", None)
+        if peak_memories_out is not None and measured_mem is not None:
+            peak_memories_out.append(measured_mem)
         tc_result = {
             "test_case_id": str(tc.id) if stringify_case_ids else tc.id,
             "order_index": tc.order_index,
@@ -2240,6 +2346,7 @@ async def evaluate_submission(
             overall_verdict = "Accepted"
             first_error_message: Optional[str] = None
 
+            peak_memories: List[float] = []
             if preflight.security_verdict:
                 overall_verdict = preflight.security_verdict
                 first_error_message = preflight.security_error
@@ -2271,12 +2378,14 @@ async def evaluate_submission(
                         time_limit_sec=time_limit_sec,
                         include_hidden_io=False,
                         stringify_case_ids=True,
+                        peak_memories_out=peak_memories,
                     )
 
             total_test_cases = len(test_cases)
             passed_test_cases = sum(1 for r in test_case_results if r["passed"])
             score = compute_submission_score(passed_test_cases, total_test_cases, overall_verdict)
             max_exec_time = max((r.get("execution_time_ms", 0.0) for r in test_case_results), default=0.0)
+            peak_memory_kb = round(max(peak_memories), 1) if peak_memories else None
 
             if submission.result:
                 submission.result.verdict = overall_verdict
@@ -2284,6 +2393,7 @@ async def evaluate_submission(
                 submission.result.passed_test_cases = passed_test_cases
                 submission.result.total_test_cases = total_test_cases
                 submission.result.execution_time_ms = max_exec_time
+                submission.result.memory_kb = peak_memory_kb
                 submission.result.error_message = first_error_message
                 submission.result.test_case_results_json = test_case_results
             else:
@@ -2295,7 +2405,7 @@ async def evaluate_submission(
                     passed_test_cases=passed_test_cases,
                     total_test_cases=total_test_cases,
                     execution_time_ms=max_exec_time,
-                    memory_kb=12400.0,
+                    memory_kb=peak_memory_kb,
                     error_message=first_error_message,
                     test_case_results_json=test_case_results,
                 )

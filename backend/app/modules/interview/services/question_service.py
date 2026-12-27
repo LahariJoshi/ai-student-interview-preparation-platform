@@ -27,23 +27,16 @@ async def generate_interview_questions(
     """Generate or retrieve structured interview questions customized to candidate specs."""
     provider = get_llm_provider()
 
-    # Combine custom skills with verified resume skills for broad coverage
-    active_skills = list(set((skills or []) + (resume_skills or [])))
+    if total_questions <= 0:
+        return []
 
-    # 1. Fetch base questions from provider (passing grounded candidate resume context)
-    base_questions = await provider.generate_questions(
-        role=role,
-        interview_type=interview_type,
-        experience_level=experience_level,
-        skills=active_skills or skills,
-        resume_summary=resume_summary,
-        count=total_questions,
-    )
+    # Combine custom skills with verified resume skills deterministically, preserving priority order
+    active_skills = list(dict.fromkeys((skills or []) + (resume_skills or [])))
 
     questions_out: List[Dict[str, Any]] = []
 
-    # 2. If student provided resume with projects and requested mixed/technical, insert a personalized project question
-    if resume_projects and len(resume_projects) > 0 and interview_type in ("technical", "mixed"):
+    # 1. If student provided resume with projects and requested mixed/technical, insert a personalized project question
+    if resume_projects and len(resume_projects) > 0 and interview_type in ("technical", "mixed") and len(questions_out) < total_questions:
         proj_name = resume_projects[0]
         project_q = {
             "question_text": f"In your resume, you highlighted your project '{proj_name}'. Can you walk me through the overall system architecture, your individual technical contributions, and a key engineering trade-off you solved during its implementation?",
@@ -67,8 +60,7 @@ async def generate_interview_questions(
         }
         questions_out.append(project_q)
 
-    # 3. If student has resume skills not covered yet, inject a skill-targeted question
-    active_skills = list(set((skills or []) + (resume_skills or [])))
+    # 2. If student has resume/active skills and slots remain, inject a skill-targeted question
     if active_skills and len(questions_out) < total_questions and interview_type in ("technical", "mixed"):
         top_skill = active_skills[0]
         skill_q = {
@@ -91,6 +83,19 @@ async def generate_interview_questions(
             },
         }
         questions_out.append(skill_q)
+
+    # 3. Request ONLY the remaining question slots from LLM provider to minimize CPU inference load
+    remaining_needed = max(0, total_questions - len(questions_out))
+    base_questions: List[Dict[str, Any]] = []
+    if remaining_needed > 0:
+        base_questions = await provider.generate_questions(
+            role=role,
+            interview_type=interview_type,
+            experience_level=experience_level,
+            skills=active_skills or skills,
+            resume_summary=resume_summary,
+            count=remaining_needed,
+        )
 
     # 4. Fill remaining slots from base_questions without duplicates
     for bq in base_questions:

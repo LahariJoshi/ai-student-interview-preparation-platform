@@ -1,5 +1,6 @@
 import pytest
 import uuid
+from fastapi import HTTPException
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models.user import User
@@ -8,6 +9,12 @@ from app.core.config import settings
 from app.modules.interview.services.voice_service import analyze_speech_delivery
 from app.modules.interview.services.question_service import generate_interview_questions
 from app.modules.interview.services.provider import OfflineDatasetLLMProvider
+from app.modules.interview.services.audio_validation import (
+    sanitize_audio_filename,
+    validate_audio_extension,
+    validate_audio_signature,
+    resolve_safe_audio_path,
+)
 
 
 @pytest.mark.asyncio
@@ -179,3 +186,145 @@ async def test_interview_security_isolation(async_client: AsyncClient, db_sessio
         cookies={settings.COOKIE_NAME: token2},
     )
     assert tamper_res.status_code == 404
+
+
+def test_audio_validation_sanitization_and_signatures(tmp_path):
+    # 1. Filename sanitization & path traversal rejection
+    assert sanitize_audio_filename(None) == "recording.webm"
+    assert sanitize_audio_filename("   ") == "recording.webm"
+    assert sanitize_audio_filename("my\x00rec\x1fording.webm") == "myrecording.webm"
+    assert sanitize_audio_filename("voice note (1).mp4") == "voice_note__1_.mp4"
+
+    for bad_name in ("../evil.webm", "..\\evil.webm", "sub/evil.webm", "sub\\evil.webm", "foo..bar.webm"):
+        with pytest.raises(HTTPException) as exc:
+            sanitize_audio_filename(bad_name)
+        assert exc.value.status_code == 400
+
+    # 2. Extension validation
+    for ext_file in ("a.webm", "a.mp3", "a.wav", "a.m4a", "a.ogg", "a.mp4"):
+        assert validate_audio_extension(ext_file) == f".{ext_file.split('.')[-1]}"
+
+    for bad_ext in ("payload.exe", "notes.txt", "archive.zip", "noext"):
+        with pytest.raises(HTTPException) as exc:
+            validate_audio_extension(bad_ext)
+        assert exc.value.status_code == 400
+
+    # 3. Valid binary magic headers
+    valid_samples = {
+        ".webm": b"\x1a\x45\xdf\xa3" + b"\x00" * 24,
+        ".wav": b"RIFF" + b"\x24\x00\x00\x00" + b"WAVEfmt " + b"\x00" * 16,
+        ".ogg": b"OggS" + b"\x00" * 24,
+        ".mp4": b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 16,
+        ".m4a": b"\x00\x00\x00\x20ftypM4A " + b"\x00" * 16,
+        ".mp3": b"ID3\x03\x00" + b"\x00" * 24,
+    }
+    for ext, payload in valid_samples.items():
+        validate_audio_signature(payload, ext)
+    # MPEG sync-frame MP3
+    validate_audio_signature(b"\xff\xfb\x90\x00" + b"\x00" * 24, ".mp3")
+
+    # 4. Empty, < 16 bytes, mismatched extension, and dangerous binary signatures
+    with pytest.raises(HTTPException) as exc:
+        validate_audio_signature(b"", ".webm")
+    assert exc.value.status_code == 400
+
+    with pytest.raises(HTTPException) as exc:
+        validate_audio_signature(b"\x1a\x45\xdf\xa3\x00", ".webm")
+    assert exc.value.status_code == 400
+
+    with pytest.raises(HTTPException) as exc:
+        validate_audio_signature(valid_samples[".wav"], ".webm")
+    assert exc.value.status_code == 400
+
+    for dangerous in (
+        b"MZ\x90\x00" + b"\x00" * 24,
+        b"%PDF-1.7\n" + b"\x00" * 20,
+        b"\x7fELF" + b"\x00" * 24,
+        b"<html lang='en'><body>x</body></html>",
+        b"<script>alert(1)</script>" + b" " * 10,
+    ):
+        with pytest.raises(HTTPException) as exc:
+            validate_audio_signature(dangerous, ".webm")
+        assert exc.value.status_code == 400
+
+    # 5. Containment inside target audio directory
+    resolved = resolve_safe_audio_path(tmp_path, 42, "clip.webm")
+    assert resolved.parent == tmp_path.resolve()
+
+
+@pytest.mark.asyncio
+async def test_audio_upload_endpoint_security_and_formats(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+    tmp_path,
+    monkeypatch,
+):
+    audio_dir = tmp_path / "interview_audio"
+    monkeypatch.setattr(settings, "INTERVIEW_AUDIO_DIR", str(audio_dir))
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "offline")
+
+    student = User(
+        email=f"audio_sec_{uuid.uuid4().hex[:8]}@example.com",
+        password_hash=hash_password("StudentPass123!"),
+        full_name="Audio Security Candidate",
+        role="student",
+    )
+    db_session.add(student)
+    await db_session.commit()
+    await db_session.refresh(student)
+
+    cookies = {settings.COOKIE_NAME: create_access_token(str(student.id))}
+    session_res = await async_client.post(
+        "/api/v1/interviews/sessions",
+        json={"interview_type": "technical", "target_role": "Backend Engineer", "experience_level": "Beginner"},
+        cookies=cookies,
+    )
+    assert session_res.status_code == 201, session_res.text
+    session_id = session_res.json()["id"]
+
+    # Valid WebM & Safari MP4 uploads succeed and write safely into tmp_path
+    for fname, content, mime in (
+        ("answer.webm", b"\x1a\x45\xdf\xa3" + b"\x00" * 32, "audio/webm"),
+        ("safari.mp4", b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 32, "audio/mp4"),
+        ("clip.wav", b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 20, "audio/wav"),
+    ):
+        up_res = await async_client.post(
+            f"/api/v1/interviews/sessions/{session_id}/audio-upload",
+            files={"audio_file": (fname, content, mime)},
+            data={"duration_seconds": "12.5", "transcription_text": "Audio security check response"},
+            cookies=cookies,
+        )
+        assert up_res.status_code == 200, up_res.text
+        data = up_res.json()
+        assert data["transcript"] == "Audio security check response"
+        assert data["duration_seconds"] == 12.5
+
+    saved_files = list(audio_dir.iterdir())
+    assert len(saved_files) == 3
+
+    # Rejected uploads (traversal, exe, spoofed signature, <16B, oversized) must NOT leave files behind
+    bad_cases = [
+        ("../escape.webm", b"\x1a\x45\xdf\xa3" + b"\x00" * 32, "audio/webm", 400),
+        ("malware.exe", b"MZ\x90\x00" + b"\x00" * 32, "application/octet-stream", 400),
+        ("spoofed.webm", b"MZ\x90\x00" + b"\x00" * 32, "audio/webm", 400),
+        ("short.webm", b"\x1a\x45\xdf\xa3\x00", "audio/webm", 400),
+    ]
+    for fname, content, mime, expected_status in bad_cases:
+        bad_res = await async_client.post(
+            f"/api/v1/interviews/sessions/{session_id}/audio-upload",
+            files={"audio_file": (fname, content, mime)},
+            data={"duration_seconds": "5.0"},
+            cookies=cookies,
+        )
+        assert bad_res.status_code == expected_status, (fname, bad_res.text)
+
+    monkeypatch.setattr(settings, "MAX_AUDIO_SIZE_MB", 1)
+    oversized_res = await async_client.post(
+        f"/api/v1/interviews/sessions/{session_id}/audio-upload",
+        files={"audio_file": ("big.webm", b"\x1a\x45\xdf\xa3" + b"\x00" * (1024 * 1024 + 64), "audio/webm")},
+        data={"duration_seconds": "5.0"},
+        cookies=cookies,
+    )
+    assert oversized_res.status_code == 413
+
+    assert len(list(audio_dir.iterdir())) == 3

@@ -864,3 +864,129 @@ async def test_offline_evaluator_legitimate_technical_negation():
     assert res_negated["technical_accuracy_score"] >= 75.0
     # Must not be flagged as evasive
     assert "stated you did not know" not in res_negated["detailed_feedback"].lower()
+
+
+@pytest.mark.asyncio
+async def test_ollama_think_flag_configuration(monkeypatch):
+    """Verify OLLAMA_THINK setting is propagated accurately to Ollama /api/chat payload."""
+    captured = []
+
+    async def mock_post(url, *args, **kwargs):
+        captured.append(kwargs.get("json"))
+        return _make_mock_response(
+            200,
+            {
+                "model": "qwen3:4b",
+                "message": {
+                    "role": "assistant",
+                    "content": json.dumps({
+                        "score": 88.0,
+                        "relevance_score": 90.0,
+                        "technical_accuracy_score": 90.0,
+                        "completeness_score": 85.0,
+                        "clarity_score": 85.0,
+                        "detailed_feedback": "Clear accurate response.",
+                        "improvement_tips": ["Add edge case notes."],
+                        "concepts_to_revise": [],
+                    }),
+                },
+            },
+        )
+
+    with patch.object(httpx.AsyncClient, "post", side_effect=mock_post):
+        # 1. Default OLLAMA_THINK=False disables thinking tokens
+        p_false = OllamaLLMProvider()
+        res_false = await p_false.evaluate_answer("Q?", "technical", ["k1"], "ref", "good answer")
+        assert res_false["evaluation_source"] == "ollama"
+        assert captured[-1]["think"] is False
+
+        # 2. Explicit think=True enables thinking flag
+        monkeypatch.setattr(settings, "OLLAMA_THINK", True)
+        p_true = OllamaLLMProvider()
+        res_true = await p_true.evaluate_answer("Q?", "technical", ["k1"], "ref", "good answer")
+        assert res_true["evaluation_source"] == "ollama"
+        assert captured[-1]["think"] is True
+
+
+@pytest.mark.asyncio
+async def test_question_service_requests_only_remaining_slots():
+    """Verify question_service only requests unfilled slots from provider and skips LLM when 0 remain."""
+    from app.modules.interview.services.question_service import generate_interview_questions
+
+    calls = []
+
+    class FakeProvider:
+        async def generate_questions(self, *, count, **kwargs):
+            calls.append(count)
+            return [
+                {
+                    "question_text": f"Generated Q{i}",
+                    "category": "technical",
+                    "difficulty": "Intermediate",
+                    "topic_or_skill": "Python",
+                    "expected_key_points": ["A", "B", "C"],
+                    "reference_answer": "Ref",
+                    "evaluation_rubric": {"relevance_weight": 0.25, "technical_weight": 0.35, "clarity_weight": 0.2, "completeness_weight": 0.2},
+                }
+                for i in range(count)
+            ]
+
+    with patch("app.modules.interview.services.question_service.get_llm_provider", return_value=FakeProvider()):
+        # 2 prebuilt questions (1 project + 1 skill) out of 5 -> provider asked for 3
+        qs = await generate_interview_questions(
+            role="Backend Engineer",
+            interview_type="technical",
+            experience_level="Intermediate",
+            skills=["Python"],
+            resume_projects=["Placement Portal"],
+            total_questions=5,
+        )
+        assert len(qs) == 5
+        assert calls == [3]
+
+        # 2 prebuilt questions out of 2 -> 0 remaining slots, zero LLM calls
+        calls.clear()
+        qs_exact = await generate_interview_questions(
+            role="Backend Engineer",
+            interview_type="technical",
+            experience_level="Intermediate",
+            skills=["Python"],
+            resume_projects=["Placement Portal"],
+            total_questions=2,
+        )
+        assert len(qs_exact) == 2
+        assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_ollama_reconciles_zero_score_with_positive_subscores():
+    """Verify score=0.0 is reconciled to composite sub-scores when Ollama emits positive sub-scores."""
+    provider = OllamaLLMProvider()
+    mock_reply = {
+        "model": "qwen3:4b",
+        "message": {
+            "role": "assistant",
+            "content": json.dumps({
+                "relevance_score": 100.0,
+                "technical_accuracy_score": 85.0,
+                "completeness_score": 70.0,
+                "clarity_score": 95.0,
+                "score": 0.0,
+                "detailed_feedback": "Good coverage of FastAPI core concepts.",
+                "improvement_tips": ["Add testing details"],
+                "concepts_to_revise": ["Connection pooling"],
+            }),
+        },
+    }
+
+    with patch.object(httpx.AsyncClient, "post", return_value=_make_mock_response(200, mock_reply)):
+        res = await provider.evaluate_answer(
+            question="How do you build scalable FastAPI services?",
+            category="technical",
+            expected_key_points=["Async endpoints", "Dependency injection"],
+            reference_answer=None,
+            student_answer="Use async def endpoints, Pydantic validation, and dependency injection.",
+        )
+
+    assert res["evaluation_source"] == "ollama"
+    assert res["score"] == 87.8

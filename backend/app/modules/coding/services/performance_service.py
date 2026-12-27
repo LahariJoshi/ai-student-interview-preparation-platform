@@ -96,7 +96,7 @@ async def get_normalized_submission_performance(
     total_tests = result.total_test_cases if result else 0
     execution_status = result.verdict if result else submission.status
     exec_time = result.execution_time_ms if result else 0.0
-    mem_kb = result.memory_kb if result else 12400.0
+    mem_kb = result.memory_kb if result else None
 
     return {
         "submission_id": submission.id,
@@ -108,7 +108,7 @@ async def get_normalized_submission_performance(
         "execution_status": execution_status,
         "coding_metrics": {
             "execution_time_ms": exec_time or 0.0,
-            "memory_kb": mem_kb or 12400.0,
+            "memory_kb": mem_kb,
         },
     }
 
