@@ -1337,7 +1337,7 @@ async def test_cancellation_during_docker_execution_timeout_quarantines_and_reap
 
         release_cleanup.set()
         with pytest.raises(asyncio.CancelledError):
-            await t
+            await asyncio.wait_for(t, timeout=10.0)
 
         # Unconfirmed cleanup -> slot transitioned to QUARANTINED and eval_dir NOT deleted
         snap_after = _assert_coordinator_invariants()

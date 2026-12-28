@@ -233,6 +233,8 @@ export interface CodingProgressSummary {
   total_questions_attempted: number;
   total_questions_solved: number;
   solve_rate_percentage: number;
+  submission_accuracy_percentage?: number;
+  first_attempt_accuracy_percentage?: number;
   total_submissions: number;
   overall_coding_score: number;
   easy_solved: number;

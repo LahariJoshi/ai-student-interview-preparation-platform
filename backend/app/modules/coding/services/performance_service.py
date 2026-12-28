@@ -362,28 +362,35 @@ async def get_student_coding_progress(
     hard_solved = diff_map.get("Hard", {}).get("questions_solved", 0)
     hard_total = diff_map.get("Hard", {}).get("total_available", 0)
 
-    # 3. Solved and attempted counts
+    # 3. Solved and attempted counts (ordered chronologically for first-attempt accuracy)
     all_user_subs_stmt = (
         select(
             CodingSubmission.question_id,
+            CodingSubmission.created_at,
             CodingResult.verdict,
             CodingResult.score,
         )
         .select_from(CodingSubmission)
         .join(CodingResult, CodingSubmission.id == CodingResult.submission_id)
         .where(CodingSubmission.user_id == user_id)
+        .order_by(CodingSubmission.created_at.asc())
     )
     subs_res = await db.execute(all_user_subs_stmt)
     sub_rows = subs_res.all()
 
     attempted_set = set()
     solved_set = set()
+    first_attempt_verdict: Dict[uuid.UUID, str] = {}
+    accepted_submissions = 0
     scores = []
 
-    for q_id, verdict, score in sub_rows:
+    for q_id, _created_at, verdict, score in sub_rows:
         attempted_set.add(q_id)
+        if q_id not in first_attempt_verdict:
+            first_attempt_verdict[q_id] = verdict
         if verdict == "Accepted":
             solved_set.add(q_id)
+            accepted_submissions += 1
         if score is not None:
             scores.append(score)
 
@@ -392,6 +399,9 @@ async def get_student_coding_progress(
     total_subs = len(sub_rows)
 
     solve_rate = round((total_solved / total_bank) * 100.0, 1) if total_bank > 0 else 0.0
+    submission_accuracy = round((accepted_submissions / total_subs) * 100.0, 1) if total_subs > 0 else 0.0
+    first_attempt_accepted = sum(1 for v in first_attempt_verdict.values() if v == "Accepted")
+    first_attempt_accuracy = round((first_attempt_accepted / total_attempted) * 100.0, 1) if total_attempted > 0 else 0.0
     overall_score = round(sum(scores) / len(scores), 1) if scores else 0.0
 
     # 4. Weak topics
@@ -403,6 +413,8 @@ async def get_student_coding_progress(
         "total_questions_attempted": total_attempted,
         "total_questions_solved": total_solved,
         "solve_rate_percentage": solve_rate,
+        "submission_accuracy_percentage": submission_accuracy,
+        "first_attempt_accuracy_percentage": first_attempt_accuracy,
         "total_submissions": total_subs,
         "overall_coding_score": overall_score,
         "easy_solved": easy_solved,

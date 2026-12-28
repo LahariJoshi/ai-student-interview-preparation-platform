@@ -351,20 +351,32 @@ async def get_user_submissions(
     user_id: uuid.UUID,
     question_id: Optional[uuid.UUID] = None,
     status_filter: Optional[str] = None,
+    search: Optional[str] = None,
+    verdict_filter: Optional[str] = None,
+    difficulty_filter: Optional[str] = None,
+    language_filter: Optional[str] = None,
     skip: int = 0,
     limit: int = 50,
 ) -> Tuple[List[Dict[str, Any]], int]:
     """Retrieve paginated list of submissions belonging to a specific student."""
+    from sqlalchemy import or_
+
     stmt = (
         select(CodingSubmission)
+        .join(CodingQuestion, CodingSubmission.question_id == CodingQuestion.id)
+        .outerjoin(CodingResult, CodingSubmission.id == CodingResult.submission_id)
         .options(
             selectinload(CodingSubmission.question),
             selectinload(CodingSubmission.result),
         )
         .where(CodingSubmission.user_id == user_id)
     )
-    count_stmt = select(func.count(distinct(CodingSubmission.id))).where(
-        CodingSubmission.user_id == user_id
+    count_stmt = (
+        select(func.count(distinct(CodingSubmission.id)))
+        .select_from(CodingSubmission)
+        .join(CodingQuestion, CodingSubmission.question_id == CodingQuestion.id)
+        .outerjoin(CodingResult, CodingSubmission.id == CodingResult.submission_id)
+        .where(CodingSubmission.user_id == user_id)
     )
 
     filters = []
@@ -379,6 +391,53 @@ async def get_user_submissions(
                 detail=f"Invalid status filter: '{status_filter}'. Allowed values are: {', '.join(sorted(ALLOWED_SUBMISSION_STATUSES))}.",
             )
         filters.append(CodingSubmission.status == clean_status)
+
+    if search and search.strip():
+        pattern = f"%{search.strip()}%"
+        filters.append(
+            or_(
+                CodingQuestion.title.ilike(pattern),
+                CodingQuestion.topic.ilike(pattern),
+                CodingQuestion.slug.ilike(pattern),
+            )
+        )
+
+    if verdict_filter and verdict_filter.strip().lower() != "all":
+        vf = verdict_filter.strip().lower()
+        if vf == "accepted":
+            filters.append(CodingResult.verdict.ilike("%accepted%"))
+        elif vf == "wrong_answer":
+            filters.append(CodingResult.verdict.ilike("%wrong%"))
+        elif vf == "compilation_error":
+            filters.append(CodingResult.verdict.ilike("%compilation%"))
+        elif vf == "runtime_error":
+            filters.append(CodingResult.verdict.ilike("%runtime%"))
+        elif vf == "mle":
+            filters.append(CodingResult.verdict.ilike("%memory%"))
+        elif vf == "ole":
+            filters.append(CodingResult.verdict.ilike("%output limit%"))
+        elif vf == "timeout":
+            filters.append(CodingResult.verdict.ilike("%time%"))
+        elif vf == "error":
+            filters.append(
+                or_(
+                    CodingResult.verdict.ilike("%error%"),
+                    CodingResult.verdict.ilike("%memory%"),
+                    CodingResult.verdict.ilike("%output limit%"),
+                    CodingSubmission.status == "failed",
+                )
+            )
+        else:
+            filters.append(CodingResult.verdict.ilike(f"%{vf}%"))
+
+    if difficulty_filter and difficulty_filter.strip().lower() != "all":
+        filters.append(func.lower(CodingQuestion.difficulty) == difficulty_filter.strip().lower())
+
+    if language_filter and language_filter.strip().lower() != "all":
+        lang_clean = language_filter.strip().lower()
+        if lang_clean == "c++":
+            lang_clean = "cpp"
+        filters.append(func.lower(CodingSubmission.language) == lang_clean)
 
     if filters:
         stmt = stmt.where(and_(*filters))

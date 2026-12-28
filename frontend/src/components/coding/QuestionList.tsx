@@ -1,8 +1,8 @@
 "use client";
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
+import { useRouter, useSearchParams } from "next/navigation";
 import { apiFetch } from "@/lib/api";
 import {
   CodingQuestionSummary,
@@ -32,6 +32,7 @@ interface QuestionListProps {
 
 export default function QuestionList({ onSelectQuestion }: QuestionListProps) {
   const router = useRouter();
+  const searchParams = useSearchParams();
 
   // State
   const [questions, setQuestions] = useState<CodingQuestionSummary[]>([]);
@@ -40,13 +41,23 @@ export default function QuestionList({ onSelectQuestion }: QuestionListProps) {
   const [randomLoading, setRandomLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Filters
-  const [search, setSearch] = useState<string>("");
-  const [selectedTopic, setSelectedTopic] = useState<string>("All");
-  const [selectedDifficulty, setSelectedDifficulty] = useState<string>("All");
-  const [selectedStatus, setSelectedStatus] = useState<SolveStatus>("all");
+  // Filters (initialized from URL query parameters for recommendation deep-links)
+  const [search, setSearch] = useState<string>(() => searchParams.get("search") || "");
+  const [selectedTopic, setSelectedTopic] = useState<string>(() => searchParams.get("topic") || "All");
+  const [selectedDifficulty, setSelectedDifficulty] = useState<string>(() => searchParams.get("difficulty") || "All");
+  const [selectedStatus, setSelectedStatus] = useState<SolveStatus>(() => {
+    const s = searchParams.get("status");
+    return s === "solved" || s === "unsolved" ? s : "all";
+  });
   const [sortBy, setSortBy] = useState<string>("created_at");
   const [sortOrder, setSortOrder] = useState<"asc" | "desc">("desc");
+
+  const bankTotalCount = useMemo(() => {
+    if (topics.length > 0) {
+      return topics.reduce((sum, t) => sum + t.question_count, 0);
+    }
+    return 0;
+  }, [topics]);
 
   // Pagination
   const [page, setPage] = useState<number>(1);
@@ -199,7 +210,7 @@ export default function QuestionList({ onSelectQuestion }: QuestionListProps) {
               }}
               className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3 py-1.5 text-xs text-[#202B38] font-medium focus:outline-none focus:border-[#123E63]"
             >
-              <option value="All">All Topics ({totalCount})</option>
+              <option value="All">All Topics ({bankTotalCount || totalCount})</option>
               {topics.map((t) => (
                 <option key={t.topic} value={t.topic}>
                   {t.topic} ({t.question_count})

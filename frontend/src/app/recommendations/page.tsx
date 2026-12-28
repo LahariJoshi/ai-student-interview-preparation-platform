@@ -19,15 +19,35 @@ import {
 
 interface WeakTopic {
   topic: string;
-  attempted_count: number;
-  solved_count: number;
+  questions_attempted: number;
+  questions_solved: number;
   average_score: number;
-  accuracy: number;
+  accuracy_percentage: number;
+  recommended_focus?: string;
+}
+
+interface RecommendationContext {
+  coding_score: number;
+  weak_topics: string[];
+  total_solved: number;
+  total_attempted: number;
+  proficiency_level: string;
+  difficulty_performance: Record<
+    string,
+    {
+      available: number;
+      attempted: number;
+      solved: number;
+      solve_rate: number;
+      average_score: number;
+    }
+  >;
 }
 
 export default function RecommendationsPage() {
   const { user, isLoading: authLoading } = useAuth();
   const [weakTopics, setWeakTopics] = useState<WeakTopic[]>([]);
+  const [codingContext, setCodingContext] = useState<RecommendationContext | null>(null);
   const [missingSkills, setMissingSkills] = useState<string[]>([]);
   const [resumeGaps, setResumeGaps] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -36,13 +56,17 @@ export default function RecommendationsPage() {
     async function fetchRecommendations() {
       setLoading(true);
       try {
-        // 1. Weak coding topics
-        try {
-          const weakData = await apiFetch<WeakTopic[]>("/coding/performance/weak-topics");
-          if (Array.isArray(weakData)) {
-            setWeakTopics(weakData);
-          }
-        } catch {}
+        // 1. Weak coding topics & recommendation context
+        const [weakRes, ctxRes] = await Promise.allSettled([
+          apiFetch<WeakTopic[]>("/coding/performance/weak-topics"),
+          apiFetch<RecommendationContext>("/coding/performance/recommendation-context"),
+        ]);
+        if (weakRes.status === "fulfilled" && Array.isArray(weakRes.value)) {
+          setWeakTopics(weakRes.value);
+        }
+        if (ctxRes.status === "fulfilled" && ctxRes.value) {
+          setCodingContext(ctxRes.value);
+        }
 
         // 2. Missing skills from latest ATS
         try {
@@ -108,32 +132,47 @@ export default function RecommendationsPage() {
           </div>
         </div>
 
+        {codingContext && (
+          <div className="mb-4 p-3.5 rounded-xl bg-[#F8F9FA] border border-[#E5E9EF] flex flex-wrap items-center gap-4 text-xs">
+            <span className="font-bold text-[#123E63]">
+              Coding Score: {Number(codingContext.coding_score ?? 0).toFixed(1)}/100
+            </span>
+            <span className="text-[#8993A0]">
+              Level: <strong className="text-[#202B38]">{codingContext.proficiency_level}</strong>
+            </span>
+            <span className="text-[#8993A0]">
+              Solved: <strong className="text-[#202B38]">{codingContext.total_solved}</strong> / {codingContext.total_attempted} attempted
+            </span>
+          </div>
+        )}
+
         {weakTopics.length > 0 ? (
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             {weakTopics.map((item, idx) => (
               <div
-                key={idx}
+                key={item.topic || idx}
                 className="p-4 rounded-xl border border-[#E5E9EF] bg-[#F8F9FA] flex flex-col justify-between"
               >
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <span className="text-[10px] font-bold text-[#F5A623] uppercase tracking-wider px-2 py-0.5 rounded bg-[#FFF6E8]">
-                      Accuracy: {Math.round(item.accuracy)}%
+                      Accuracy: {Number.isFinite(item.accuracy_percentage) ? Math.round(item.accuracy_percentage) : 0}%
                     </span>
                     <span className="text-xs text-[#8993A0]">
-                      Solved: {item.solved_count}/{item.attempted_count}
+                      Solved: {item.questions_solved ?? 0}/{item.questions_attempted ?? 0}
                     </span>
                   </div>
                   <h4 className="text-sm font-bold text-[#202B38]">
                     {item.topic}
                   </h4>
                   <p className="text-xs text-[#8993A0] mt-1">
-                    Master key patterns and solve medium-tier problems in this topic to boost overall DSA readiness.
+                    {item.recommended_focus ||
+                      "Master key patterns and solve medium-tier problems in this topic to boost overall DSA readiness."}
                   </p>
                 </div>
 
                 <Link
-                  href="/coding"
+                  href={`/coding?topic=${encodeURIComponent(item.topic)}`}
                   className="mt-4 inline-flex items-center gap-1 text-xs font-bold text-[#123E63] hover:text-[#0D3557]"
                 >
                   <span>Practice {item.topic} Problems</span>

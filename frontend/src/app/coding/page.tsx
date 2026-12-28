@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState } from "react";
+import React, { useState, Suspense } from "react";
 import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import QuestionList from "@/components/coding/QuestionList";
@@ -39,7 +39,7 @@ export default function CodingPage() {
             Technical Coding Practice
           </h2>
           <p className="text-xs sm:text-sm text-[#8993A0] mt-1">
-            Solve algorithmic problems in Python, Java, or C++ with automated test cases, execution memory profiling, and topic proficiency metrics.
+            Solve algorithmic problems in Python, JavaScript, TypeScript, Java, or C++ with automated sample &amp; hidden tests, runtime/memory metrics, and topic analytics.
           </p>
         </div>
 
@@ -71,7 +71,19 @@ export default function CodingPage() {
       </div>
 
       {/* Main Tab Content */}
-      {activeTab === "problems" ? <QuestionList /> : <CodingProgress />}
+      {activeTab === "problems" ? (
+        <Suspense
+          fallback={
+            <div className="py-16 text-center text-[#8993A0] text-xs font-semibold">
+              Loading problem bank...
+            </div>
+          }
+        >
+          <QuestionList />
+        </Suspense>
+      ) : (
+        <CodingProgress />
+      )}
     </div>
   );
 }

@@ -204,11 +204,517 @@ def outputs_match(actual: str, expected: str) -> bool:
 
     # Attempt JSON-parsed equivalence (handles [0, 1] vs [0,1] or dict key orders)
     try:
-        return json.loads(norm_actual) == json.loads(norm_expected)
+        a = json.loads(norm_actual)
+        b = json.loads(norm_expected)
+        if a == b:
+            return True
+        if (
+            isinstance(a, (int, float))
+            and not isinstance(a, bool)
+            and isinstance(b, (int, float))
+            and not isinstance(b, bool)
+            and abs(float(a) - float(b)) <= 1e-5
+        ):
+            return True
     except Exception:
         pass
 
     return False
+
+
+_MEMORY_MARKER_PREFIX = "__IR_MEM_"
+
+
+def _sanitize_compiler_paths(err_text: str, eval_root: Optional[Path] = None) -> str:
+    """Strip host/container temporary build directory paths from compiler diagnostics."""
+    if not err_text:
+        return ""
+    cleaned = err_text
+    if eval_root is not None:
+        root_str = str(eval_root)
+        cleaned = cleaned.replace(root_str + os.sep + "src" + os.sep, "")
+        cleaned = cleaned.replace(root_str + os.sep + "build" + os.sep, "")
+        cleaned = cleaned.replace(root_str + os.sep, "")
+        cleaned = cleaned.replace(root_str, "")
+    cleaned = cleaned.replace("/src/", "").replace("/build/", "").replace("/workspace/", "")
+    return cleaned.strip()
+
+
+def _extract_memory_marker(stderr_text: str, marker: Optional[str]) -> Tuple[str, Optional[float]]:
+    """
+    Extract per-run measured peak memory (KB) emitted by a runner harness on stderr
+    and strip the marker line before returning diagnostics to the caller.
+    """
+    if not stderr_text or not marker:
+        return stderr_text, None
+    pattern = re.compile(rf"(?:^|\r?\n){re.escape(marker)}:(\d+(?:\.\d+)?)\r?\n?")
+    matches = list(pattern.finditer(stderr_text))
+    if not matches:
+        return stderr_text, None
+    mem_val: Optional[float] = None
+    try:
+        parsed = float(matches[-1].group(1))
+        if parsed > 0:
+            mem_val = round(parsed, 1)
+    except ValueError:
+        mem_val = None
+    cleaned = pattern.sub("\n", stderr_text).strip()
+    return cleaned, mem_val
+
+
+def _strip_cpp_comments_and_strings(code: str) -> str:
+    """Mask C++ comments and string/char literals with spaces while preserving offsets."""
+    chars = list(code)
+    n = len(chars)
+    i = 0
+    while i < n:
+        ch = chars[i]
+        nxt = chars[i + 1] if i + 1 < n else ""
+        if ch == "/" and nxt == "/":
+            chars[i] = " "
+            chars[i + 1] = " "
+            i += 2
+            while i < n and chars[i] != "\n":
+                chars[i] = " "
+                i += 1
+        elif ch == "/" and nxt == "*":
+            chars[i] = " "
+            chars[i + 1] = " "
+            i += 2
+            while i < n:
+                if chars[i] == "*" and i + 1 < n and chars[i + 1] == "/":
+                    chars[i] = " "
+                    chars[i + 1] = " "
+                    i += 2
+                    break
+                if chars[i] != "\n":
+                    chars[i] = " "
+                i += 1
+        elif ch in ('"', "'"):
+            quote = ch
+            chars[i] = " "
+            i += 1
+            while i < n:
+                c = chars[i]
+                chars[i] = " "
+                i += 1
+                if c == "\\" and i < n:
+                    chars[i] = " "
+                    i += 1
+                elif c == quote:
+                    break
+        else:
+            i += 1
+    return "".join(chars)
+
+
+def _normalize_cpp_type(raw_type: str) -> str:
+    t = re.sub(r"\bconst\b", "", raw_type)
+    t = t.replace("&", "")
+    t = re.sub(r"\s+", " ", t).strip()
+    t = t.replace("std::", "")
+    t = re.sub(r"\s*<\s*", "<", t)
+    t = re.sub(r"\s*>\s*", ">", t)
+    t = re.sub(r"\s*,\s*", ",", t)
+    return t
+
+
+def _cpp_parser_expr(norm_type: str, line_expr: str) -> Optional[str]:
+    mapping = {
+        "int": f"__ir_parse_int({line_expr})",
+        "long": f"__ir_parse_ll({line_expr})",
+        "long long": f"__ir_parse_ll({line_expr})",
+        "double": f"__ir_parse_double({line_expr})",
+        "float": f"(float)__ir_parse_double({line_expr})",
+        "bool": f"__ir_parse_bool({line_expr})",
+        "char": f"__ir_parse_char({line_expr})",
+        "string": f"__ir_parse_string({line_expr})",
+        "vector<int>": f"__ir_parse_vec_int({line_expr})",
+        "vector<long long>": f"__ir_parse_vec_ll({line_expr})",
+        "vector<double>": f"__ir_parse_vec_double({line_expr})",
+        "vector<char>": f"__ir_parse_vec_char({line_expr})",
+        "vector<string>": f"__ir_parse_vec_str({line_expr})",
+        "vector<vector<int>>": f"__ir_parse_mat_int({line_expr})",
+        "vector<vector<char>>": f"__ir_parse_mat_char({line_expr})",
+        "vector<vector<string>>": f"__ir_parse_mat_str({line_expr})",
+    }
+    return mapping.get(norm_type)
+
+
+def _cpp_storage_type(norm_type: str) -> Optional[str]:
+    mapping = {
+        "int": "int",
+        "long": "long",
+        "long long": "long long",
+        "double": "double",
+        "float": "float",
+        "bool": "bool",
+        "char": "char",
+        "string": "std::string",
+        "vector<int>": "std::vector<int>",
+        "vector<long long>": "std::vector<long long>",
+        "vector<double>": "std::vector<double>",
+        "vector<char>": "std::vector<char>",
+        "vector<string>": "std::vector<std::string>",
+        "vector<vector<int>>": "std::vector<std::vector<int>>",
+        "vector<vector<char>>": "std::vector<std::vector<char>>",
+        "vector<vector<string>>": "std::vector<std::vector<std::string>>",
+    }
+    return mapping.get(norm_type)
+
+
+def _extract_cpp_solution_method(code: str) -> Optional[Tuple[str, str, List[str]]]:
+    """Find first public non-constructor method signature inside `class Solution`."""
+    masked = _strip_cpp_comments_and_strings(code)
+    cls_match = re.search(r"\bclass\s+Solution\b[^{]*\{", masked)
+    if not cls_match:
+        return None
+    brace_start = cls_match.end() - 1
+    depth = 0
+    brace_end = len(masked)
+    for i in range(brace_start, len(masked)):
+        if masked[i] == "{":
+            depth += 1
+        elif masked[i] == "}":
+            depth -= 1
+            if depth == 0:
+                brace_end = i
+                break
+
+    # Extract top-level body (depth == 1) so nested helper classes/methods are skipped
+    body_masked = masked[brace_start + 1 : brace_end]
+    body_orig = code[brace_start + 1 : brace_end]
+    pub_idx = body_masked.find("public:")
+    if pub_idx == -1:
+        return None
+
+    scan_orig = body_orig[pub_idx + len("public:") :]
+    scan_masked = body_masked[pub_idx + len("public:") :]
+
+    # Walk top-level statements inside public:
+    lvl = 0
+    sig_start = 0
+    for i, ch in enumerate(scan_masked):
+        if ch == "{":
+            if lvl == 0:
+                header = scan_orig[sig_start:i].strip()
+                header_clean = re.sub(r"^\s*(?:private|protected|public)\s*:", "", header).strip()
+                header_clean = re.sub(r"\b(?:static|virtual|inline|override|const)\b", " ", header_clean).strip()
+                m = re.search(r"([A-Za-z_][A-Za-z0-9_<>&:,\s\*]*?)\s+([A-Za-z_][A-Za-z0-9_]*)\s*\(([^)]*)\)\s*$", header_clean, re.S)
+                if m:
+                    ret_raw, fn_name, args_raw = m.group(1).strip(), m.group(2).strip(), m.group(3).strip()
+                    if fn_name not in ("Solution", "if", "for", "while", "switch") and not fn_name.startswith("~"):
+                        arg_types: List[str] = []
+                        if args_raw:
+                            cur: List[str] = []
+                            ad = 0
+                            for c in args_raw:
+                                if c == "<":
+                                    ad += 1
+                                elif c == ">":
+                                    ad -= 1
+                                if c == "," and ad == 0:
+                                    tok = "".join(cur).strip()
+                                    cur = []
+                                    tok = re.sub(r"\s*=\s*.*$", "", tok)
+                                    at = re.sub(r"\s+[A-Za-z_][A-Za-z0-9_]*$", "", tok).strip()
+                                    arg_types.append(_normalize_cpp_type(at))
+                                else:
+                                    cur.append(c)
+                            tok = "".join(cur).strip()
+                            if tok:
+                                tok = re.sub(r"\s*=\s*.*$", "", tok)
+                                at = re.sub(r"\s+[A-Za-z_][A-Za-z0-9_]*$", "", tok).strip()
+                                arg_types.append(_normalize_cpp_type(at))
+                        return _normalize_cpp_type(ret_raw), fn_name, arg_types
+            lvl += 1
+        elif ch == "}":
+            lvl = max(0, lvl - 1)
+            if lvl == 0:
+                sig_start = i + 1
+        elif ch == ";" and lvl == 0:
+            sig_start = i + 1
+    return None
+
+
+CPP_RUNNER_HELPERS = r"""
+#include <algorithm>
+#include <cctype>
+#include <climits>
+#include <cmath>
+#include <deque>
+#include <fstream>
+#include <functional>
+#include <iomanip>
+#include <iostream>
+#include <limits>
+#include <map>
+#include <numeric>
+#include <queue>
+#include <set>
+#include <sstream>
+#include <stack>
+#include <string>
+#include <unordered_map>
+#include <unordered_set>
+#include <vector>
+
+static std::string __ir_trim(const std::string& s) {
+    size_t l = 0, r = s.size();
+    while (l < r && std::isspace(static_cast<unsigned char>(s[l]))) ++l;
+    while (r > l && std::isspace(static_cast<unsigned char>(s[r - 1]))) --r;
+    return s.substr(l, r - l);
+}
+
+static std::string __ir_parse_string(const std::string& raw) {
+    std::string s = __ir_trim(raw);
+    if (s.size() >= 2 && ((s.front() == '"' && s.back() == '"') || (s.front() == '\'' && s.back() == '\''))) {
+        std::string out;
+        char q = s.front();
+        for (size_t i = 1; i + 1 < s.size(); ++i) {
+            if (s[i] == '\\' && i + 2 < s.size()) {
+                char nxt = s[++i];
+                if (nxt == 'n') out.push_back('\n');
+                else if (nxt == 't') out.push_back('\t');
+                else if (nxt == 'r') out.push_back('\r');
+                else out.push_back(nxt);
+            } else {
+                out.push_back(s[i]);
+            }
+        }
+        (void)q;
+        return out;
+    }
+    return s;
+}
+
+static int __ir_parse_int(const std::string& raw) {
+    return std::stoi(__ir_trim(raw));
+}
+
+static long long __ir_parse_ll(const std::string& raw) {
+    return std::stoll(__ir_trim(raw));
+}
+
+static double __ir_parse_double(const std::string& raw) {
+    return std::stod(__ir_trim(raw));
+}
+
+static bool __ir_parse_bool(const std::string& raw) {
+    std::string s = __ir_trim(raw);
+    std::transform(s.begin(), s.end(), s.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+    return s == "true" || s == "1";
+}
+
+static char __ir_parse_char(const std::string& raw) {
+    std::string s = __ir_parse_string(raw);
+    return s.empty() ? ' ' : s[0];
+}
+
+static std::vector<std::string> __ir_split_top_level(const std::string& raw) {
+    std::string s = __ir_trim(raw);
+    if (s.size() >= 2 && s.front() == '[' && s.back() == ']') {
+        s = s.substr(1, s.size() - 2);
+    }
+    std::vector<std::string> parts;
+    std::string cur;
+    int depth = 0;
+    bool in_str = false;
+    char quote = 0;
+    for (size_t i = 0; i < s.size(); ++i) {
+        char c = s[i];
+        if (in_str) {
+            cur.push_back(c);
+            if (c == '\\' && i + 1 < s.size()) cur.push_back(s[++i]);
+            else if (c == quote) in_str = false;
+        } else {
+            if (c == '"' || c == '\'') { in_str = true; quote = c; cur.push_back(c); }
+            else if (c == '[' || c == '{' || c == '(') { ++depth; cur.push_back(c); }
+            else if (c == ']' || c == '}' || c == ')') { --depth; cur.push_back(c); }
+            else if (c == ',' && depth == 0) {
+                std::string t = __ir_trim(cur);
+                if (!t.empty()) parts.push_back(t);
+                cur.clear();
+            } else {
+                cur.push_back(c);
+            }
+        }
+    }
+    std::string t = __ir_trim(cur);
+    if (!t.empty()) parts.push_back(t);
+    return parts;
+}
+
+static std::vector<int> __ir_parse_vec_int(const std::string& raw) {
+    std::vector<int> res;
+    for (const auto& p : __ir_split_top_level(raw)) res.push_back(__ir_parse_int(p));
+    return res;
+}
+
+static std::vector<long long> __ir_parse_vec_ll(const std::string& raw) {
+    std::vector<long long> res;
+    for (const auto& p : __ir_split_top_level(raw)) res.push_back(__ir_parse_ll(p));
+    return res;
+}
+
+static std::vector<double> __ir_parse_vec_double(const std::string& raw) {
+    std::vector<double> res;
+    for (const auto& p : __ir_split_top_level(raw)) res.push_back(__ir_parse_double(p));
+    return res;
+}
+
+static std::vector<char> __ir_parse_vec_char(const std::string& raw) {
+    std::vector<char> res;
+    for (const auto& p : __ir_split_top_level(raw)) res.push_back(__ir_parse_char(p));
+    return res;
+}
+
+static std::vector<std::string> __ir_parse_vec_str(const std::string& raw) {
+    std::vector<std::string> res;
+    for (const auto& p : __ir_split_top_level(raw)) res.push_back(__ir_parse_string(p));
+    return res;
+}
+
+static std::vector<std::vector<int>> __ir_parse_mat_int(const std::string& raw) {
+    std::vector<std::vector<int>> res;
+    for (const auto& p : __ir_split_top_level(raw)) res.push_back(__ir_parse_vec_int(p));
+    return res;
+}
+
+static std::vector<std::vector<char>> __ir_parse_mat_char(const std::string& raw) {
+    std::vector<std::vector<char>> res;
+    for (const auto& p : __ir_split_top_level(raw)) res.push_back(__ir_parse_vec_char(p));
+    return res;
+}
+
+static std::vector<std::vector<std::string>> __ir_parse_mat_str(const std::string& raw) {
+    std::vector<std::vector<std::string>> res;
+    for (const auto& p : __ir_split_top_level(raw)) res.push_back(__ir_parse_vec_str(p));
+    return res;
+}
+
+static std::string __ir_json_escape(const std::string& s) {
+    std::string out;
+    out.push_back('"');
+    for (char c : s) {
+        if (c == '"') out += "\\\"";
+        else if (c == '\\') out += "\\\\";
+        else if (c == '\n') out += "\\n";
+        else if (c == '\r') out += "\\r";
+        else if (c == '\t') out += "\\t";
+        else out.push_back(c);
+    }
+    out.push_back('"');
+    return out;
+}
+
+static void __ir_print(bool v) { std::cout << (v ? "true" : "false"); }
+static void __ir_print(int v) { std::cout << v; }
+static void __ir_print(long v) { std::cout << v; }
+static void __ir_print(long long v) { std::cout << v; }
+static void __ir_print(double v) { std::cout << std::setprecision(12) << v; }
+static void __ir_print(float v) { std::cout << std::setprecision(8) << v; }
+static void __ir_print(char v) { std::cout << v; }
+static void __ir_print(const std::string& v) { std::cout << v; }
+template <typename T>
+static void __ir_print(const std::vector<T>& vec);
+static void __ir_print_elem(const std::string& v) { std::cout << __ir_json_escape(v); }
+static void __ir_print_elem(char v) { std::string s(1, v); std::cout << __ir_json_escape(s); }
+template <typename T>
+static void __ir_print_elem(const T& v) { __ir_print(v); }
+template <typename T>
+static void __ir_print(const std::vector<T>& vec) {
+    std::cout << "[";
+    for (size_t i = 0; i < vec.size(); ++i) {
+        if (i) std::cout << ", ";
+        __ir_print_elem(vec[i]);
+    }
+    std::cout << "]";
+}
+
+static void __ir_report_mem(const char* marker) {
+    std::ifstream st("/proc/self/status");
+    if (!st.is_open()) return;
+    std::string line;
+    while (std::getline(st, line)) {
+        if (line.rfind("VmHWM:", 0) == 0) {
+            std::istringstream iss(line.substr(6));
+            long kb = 0;
+            if (iss >> kb && kb > 0) {
+                std::cerr << "\n" << marker << ":" << kb << "\n";
+            }
+            return;
+        }
+    }
+}
+"""
+
+
+def _wrap_cpp_with_runner(code: str, memory_marker: str) -> str:
+    """
+    Wrap C++ `class Solution` submissions with a generated `main()` runner harness
+    when the user did not supply `main()`. Raw stdin/stdout programs compile untouched.
+    """
+    masked = _strip_cpp_comments_and_strings(code)
+    if re.search(r"\bmain\s*\(", masked):
+        return code
+
+    sig = _extract_cpp_solution_method(code)
+    if not sig:
+        return code
+
+    ret_type, fn_name, arg_types = sig
+    arg_decls: List[str] = []
+    arg_names: List[str] = []
+    for idx, at in enumerate(arg_types):
+        storage = _cpp_storage_type(at)
+        parser = _cpp_parser_expr(at, f"__ir_get_arg({idx})")
+        if not storage or not parser:
+            return code
+        var_name = f"__arg{idx}"
+        arg_decls.append(f"    {storage} {var_name} = {parser};")
+        arg_names.append(var_name)
+
+    call_expr = f"__sol.{fn_name}({', '.join(arg_names)})"
+    if ret_type == "void":
+        invoke_block = (
+            f"    {call_expr};\n"
+            + (f"    __ir_print(__arg0);\n" if arg_names else "")
+        )
+    else:
+        invoke_block = f"    auto __res = {call_expr};\n    __ir_print(__res);\n"
+
+    # Build clean main() — expose `std` names for LeetCode-style starters omitting `using namespace std;`
+    std_ns_line = "" if re.search(r"\busing\s+namespace\s+std\s*;", masked) else "using namespace std;\n"
+    main_src = (
+        f"\n{CPP_RUNNER_HELPERS}\n"
+        f"{std_ns_line}"
+        "#line 1 \"solution.cpp\"\n"
+        f"{code}\n\n"
+        "#line 1 \"runner.cpp\"\n"
+        "int main() {\n"
+        "    std::string __raw_in((std::istreambuf_iterator<char>(std::cin)), std::istreambuf_iterator<char>());\n"
+        "    std::vector<std::string> __lines;\n"
+        "    {\n"
+        "        std::istringstream __iss(__raw_in);\n"
+        "        std::string __ln;\n"
+        "        while (std::getline(__iss, __ln)) {\n"
+        "            std::string __t = __ir_trim(__ln);\n"
+        "            if (!__t.empty()) __lines.push_back(__t);\n"
+        "        }\n"
+        "    }\n"
+        "    auto __ir_get_arg = [&](size_t idx) -> std::string {\n"
+        "        if (idx < __lines.size()) return __lines[idx];\n"
+        "        return \"\";\n"
+        "    };\n"
+        "    Solution __sol;\n"
+        + ("\n".join(arg_decls) + "\n" if arg_decls else "")
+        + invoke_block
+        + f"    __ir_report_mem(\"{memory_marker}\");\n"
+        "    return 0;\n"
+        "}\n"
+    )
+    return main_src
 
 
 # ============================================================================
@@ -248,22 +754,28 @@ def _format_harness_limit_label(max_bytes: int) -> str:
     return f"{max_bytes} bytes"
 
 
-def _render_python_runner_script(max_output_bytes: int) -> str:
+def _render_python_runner_script(max_output_bytes: int, memory_marker: Optional[str] = None) -> str:
     label = _format_harness_limit_label(max_output_bytes)
-    return (
+    rendered = (
         PYTHON_RUNNER_SCRIPT
         .replace("HARNESS_MAX_OUTPUT_BYTES = 65536", f"HARNESS_MAX_OUTPUT_BYTES = {int(max_output_bytes)}", 1)
         .replace("HARNESS_LIMIT_LABEL = '64KB'", f"HARNESS_LIMIT_LABEL = {json.dumps(label)}", 1)
     )
+    if memory_marker:
+        rendered = rendered.replace("HARNESS_MEM_MARKER = ''", f"HARNESS_MEM_MARKER = {json.dumps(memory_marker)}", 1)
+    return rendered
 
 
-def _render_js_runner_script(max_output_bytes: int) -> str:
+def _render_js_runner_script(max_output_bytes: int, memory_marker: Optional[str] = None) -> str:
     label = _format_harness_limit_label(max_output_bytes)
-    return (
+    rendered = (
         JS_RUNNER_TEMPLATE
         .replace("const HARNESS_MAX_OUTPUT_BYTES = 65536;", f"const HARNESS_MAX_OUTPUT_BYTES = {int(max_output_bytes)};", 1)
         .replace("const HARNESS_LIMIT_LABEL = '64KB';", f"const HARNESS_LIMIT_LABEL = {json.dumps(label)};", 1)
     )
+    if memory_marker:
+        rendered = rendered.replace("const HARNESS_MEM_MARKER = '';", f"const HARNESS_MEM_MARKER = {json.dumps(memory_marker)};", 1)
+    return rendered
 
 
 PYTHON_RUNNER_SCRIPT = r"""
@@ -274,6 +786,19 @@ import ast
 
 HARNESS_MAX_OUTPUT_BYTES = 65536
 HARNESS_LIMIT_LABEL = '64KB'
+HARNESS_MEM_MARKER = ''
+
+def _report_mem_kb():
+    if not HARNESS_MEM_MARKER:
+        return
+    try:
+        import resource
+        ru = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+        if ru and ru > 0:
+            kb = ru / 1024.0 if sys.platform == "darwin" else float(ru)
+            sys.stderr.write(f"\n{HARNESS_MEM_MARKER}:{kb:.1f}\n")
+    except Exception:
+        pass
 
 def safe_parse_arg(val_str):
     val_str = val_str.strip()
@@ -409,6 +934,7 @@ def _run_harness_body(input_str, captured_stdout, real_stdout, real_stdin):
     # If code already produced stdout or consumed input()
     if out_val.strip() or line_idx[0] > 0:
         sys.stdout.write(out_val.strip())
+        _report_mem_kb()
         return
 
     # If code defined a function without explicit calling, invoke it with parsed input
@@ -456,6 +982,7 @@ def _run_harness_body(input_str, captured_stdout, real_stdout, real_stdin):
 
         if res is not None:
             sys.stdout.write(format_output(res))
+        _report_mem_kb()
     except Exception as e:
         exc_type = type(e).__name__
         sys.stderr.write(f"{exc_type}: {e}\n")
@@ -493,6 +1020,7 @@ class _PreparedExecutionSession:
     exec_cmd: List[str]
     host_env: Optional[Dict[str, str]] = None
     compile_error: Optional[str] = None
+    memory_marker: Optional[str] = None
 
 
 def _cleanup_eval_root(eval_root: Optional[Path]) -> None:
@@ -1271,21 +1799,27 @@ async def _compile_and_prepare_session(preflight: _ExecutionPreflight) -> _Prepa
     is_docker = preflight.decision.engine == "docker"
     configured_max_bytes = _get_configured_max_output_bytes()
 
+    memory_marker = f"{_MEMORY_MARKER_PREFIX}{uuid.uuid4().hex[:12]}__"
+
     if lang == "python":
         (build_dir / "solution.py").write_text(code, encoding="utf-8")
-        (build_dir / "runner.py").write_text(_render_python_runner_script(configured_max_bytes), encoding="utf-8")
+        (build_dir / "runner.py").write_text(_render_python_runner_script(configured_max_bytes, memory_marker=memory_marker), encoding="utf-8")
         cmd = ["python3", "/workspace/runner.py"] if is_docker else [sys.executable, "runner.py"]
         host_env = None if is_docker else _build_scrubbed_host_env(include_python_path=True)
-        return _PreparedExecutionSession(preflight=preflight, exec_cmd=cmd, host_env=host_env)
+        return _PreparedExecutionSession(preflight=preflight, exec_cmd=cmd, host_env=host_env, memory_marker=memory_marker)
 
     if lang == "javascript":
         (build_dir / "solution.js").write_text(code, encoding="utf-8")
         has_stdin = any(k in code for k in ("process.stdin", "readline", "readFileSync(0"))
         if not has_stdin:
-            (build_dir / "runner.js").write_text(_render_js_runner_script(configured_max_bytes), encoding="utf-8")
+            (build_dir / "runner.js").write_text(_render_js_runner_script(configured_max_bytes, memory_marker=memory_marker), encoding="utf-8")
         exec_file = "solution.js" if has_stdin else "runner.js"
         if is_docker:
-            return _PreparedExecutionSession(preflight=preflight, exec_cmd=["node", f"/workspace/{exec_file}"])
+            return _PreparedExecutionSession(
+                preflight=preflight,
+                exec_cmd=["node", f"/workspace/{exec_file}"],
+                memory_marker=None if has_stdin else memory_marker,
+            )
         node_path = shutil.which("node")
         if not node_path:
             return _PreparedExecutionSession(
@@ -1297,6 +1831,7 @@ async def _compile_and_prepare_session(preflight: _ExecutionPreflight) -> _Prepa
             preflight=preflight,
             exec_cmd=[node_path, exec_file],
             host_env=_build_scrubbed_host_env(),
+            memory_marker=None if has_stdin else memory_marker,
         )
 
     if lang == "typescript":
@@ -1307,13 +1842,14 @@ async def _compile_and_prepare_session(preflight: _ExecutionPreflight) -> _Prepa
             fn_matches = re.findall(r"(?:function|(?:const|let|var))\s+([A-Za-z0-9_]+)", code)
             class_matches = re.findall(r"class\s+([A-Za-z0-9_]+)", code)
             candidates = list(dict.fromkeys(fn_matches + class_matches))
-            candidate_js = "\nconst __CANDIDATE_FNS__ = " + json.dumps(candidates) + ";\n"
+            candidate_js = f"\nconst __CANDIDATE_FNS__ = {json.dumps(candidates)};\nconst __HARNESS_MEM_MARKER__ = {json.dumps(memory_marker)};\n"
             code_to_run = code + candidate_js + TS_RUNNER_TEMPLATE
         (build_dir / "solution.ts").write_text(code_to_run, encoding="utf-8")
         if is_docker:
             return _PreparedExecutionSession(
                 preflight=preflight,
                 exec_cmd=["node", "--no-warnings", "--experimental-transform-types", "/workspace/solution.ts"],
+                memory_marker=None if has_stdin else memory_marker,
             )
         node_path = shutil.which("node")
         if not node_path:
@@ -1326,6 +1862,7 @@ async def _compile_and_prepare_session(preflight: _ExecutionPreflight) -> _Prepa
             preflight=preflight,
             exec_cmd=[node_path, "--no-warnings", "--experimental-transform-types", "solution.ts"],
             host_env=_build_scrubbed_host_env(),
+            memory_marker=None if has_stdin else memory_marker,
         )
 
     if lang == "java":
@@ -1340,7 +1877,10 @@ async def _compile_and_prepare_session(preflight: _ExecutionPreflight) -> _Prepa
         (src_dir / f"{class_name}.java").write_text(prepared_code, encoding="utf-8")
         compile_files = [f"{class_name}.java"]
         if not has_main:
-            (src_dir / "Runner.java").write_text(JAVA_RUNNER_TEMPLATE, encoding="utf-8")
+            (src_dir / "Runner.java").write_text(
+                JAVA_RUNNER_TEMPLATE.replace("__IR_JAVA_MEM_MARKER__", memory_marker, 1),
+                encoding="utf-8",
+            )
             compile_files.append("Runner.java")
 
         host_env = None
@@ -1382,12 +1922,19 @@ async def _compile_and_prepare_session(preflight: _ExecutionPreflight) -> _Prepa
                 preflight=preflight,
                 exec_cmd=[],
                 host_env=host_env,
-                compile_error=comp_res.stderr.strip()[:2000] or "Java compilation failed.",
+                compile_error=_sanitize_compiler_paths(comp_res.stderr, preflight.eval_root)[:2000] or "Java compilation failed.",
             )
-        return _PreparedExecutionSession(preflight=preflight, exec_cmd=exec_cmd, host_env=host_env)
+        return _PreparedExecutionSession(
+            preflight=preflight,
+            exec_cmd=exec_cmd,
+            host_env=host_env,
+            memory_marker=None if has_main else memory_marker,
+        )
 
-    # C++
-    (src_dir / "main.cpp").write_text(code, encoding="utf-8")
+    # C++ (auto-wraps `class Solution` when `main()` is omitted)
+    cpp_source = _wrap_cpp_with_runner(code, memory_marker)
+    cpp_uses_runner = cpp_source != code
+    (src_dir / "main.cpp").write_text(cpp_source, encoding="utf-8")
     bin_name = "solution.out" if (is_docker or sys.platform != "win32") else "solution.exe"
     host_env = None
     if is_docker:
@@ -1425,9 +1972,14 @@ async def _compile_and_prepare_session(preflight: _ExecutionPreflight) -> _Prepa
             preflight=preflight,
             exec_cmd=[],
             host_env=host_env,
-            compile_error=comp_res.stderr.strip()[:2000] or "C++ compilation failed.",
+            compile_error=_sanitize_compiler_paths(comp_res.stderr, preflight.eval_root)[:2000] or "C++ compilation failed.",
         )
-    return _PreparedExecutionSession(preflight=preflight, exec_cmd=exec_cmd, host_env=host_env)
+    return _PreparedExecutionSession(
+        preflight=preflight,
+        exec_cmd=exec_cmd,
+        host_env=host_env,
+        memory_marker=memory_marker if cpp_uses_runner else None,
+    )
 
 
 async def _execute_prepared_test_case(
@@ -1461,6 +2013,8 @@ async def _execute_prepared_test_case(
         )
     )
 
+    clean_stderr, measured_memory_kb = _extract_memory_marker(res.stderr, session.memory_marker)
+
     if res.timed_out:
         return _make_error_case_result(
             verdict="Time Limit Exceeded",
@@ -1471,7 +2025,8 @@ async def _execute_prepared_test_case(
             execution_time_ms=time_limit_sec * 1000,
         )
 
-    cleaned_stderr, measured_mem_kb = _extract_harness_peak_memory(res.stderr)
+    cleaned_stderr, cgroup_mem_kb = _extract_harness_peak_memory(clean_stderr)
+    measured_mem_kb = cgroup_mem_kb if cgroup_mem_kb is not None else measured_memory_kb
 
     if res.output_limit_exceeded or "Output Limit Exceeded" in cleaned_stderr:
         return _make_error_case_result(
@@ -1485,7 +2040,7 @@ async def _execute_prepared_test_case(
 
     if res.oom_killed:
         return _make_error_case_result(
-            verdict="Runtime Error",
+            verdict="Memory Limit Exceeded",
             error_message="Memory limit exceeded (OOM killed).",
             expected_output=expected_output,
             input_data=input_data,
@@ -1499,15 +2054,16 @@ async def _execute_prepared_test_case(
             sample_err_msg = sanitize_traceback(cleaned_stderr) or "Runtime error occurred during execution."
         elif lang == "javascript":
             verdict = "Compilation Error" if "SyntaxError" in cleaned_stderr else "Runtime Error"
-            sample_err_msg = cleaned_stderr.strip() or "JavaScript execution error."
+            sample_err_msg = _sanitize_compiler_paths(cleaned_stderr, session.preflight.eval_root) or "JavaScript execution error."
         elif lang == "typescript":
             verdict, sample_err_msg = _classify_typescript_failure(cleaned_stderr)
+            sample_err_msg = _sanitize_compiler_paths(sample_err_msg, session.preflight.eval_root)
         elif lang == "java":
             verdict = "Runtime Error"
-            sample_err_msg = cleaned_stderr.strip() or "Java runtime error."
+            sample_err_msg = _sanitize_compiler_paths(cleaned_stderr, session.preflight.eval_root) or "Java runtime error."
         else:
             verdict = "Runtime Error"
-            sample_err_msg = cleaned_stderr.strip() or "C++ runtime error."
+            sample_err_msg = _sanitize_compiler_paths(cleaned_stderr, session.preflight.eval_root) or "C++ runtime error."
 
         if is_sample:
             err_msg = sample_err_msg
@@ -1533,6 +2089,7 @@ async def _execute_prepared_test_case(
         "passed": passed,
         "verdict": "Passed" if passed else "Wrong Answer",
         "execution_time_ms": res.elapsed_ms,
+        "memory_kb": measured_memory_kb,
         "actual_output": res.stdout.strip() if is_sample else None,
         "expected_output": expected_output if is_sample else None,
         "input_data": input_data if is_sample else None,
@@ -1570,6 +2127,7 @@ const userCode = fs.readFileSync('solution.js', 'utf8');
 
 const HARNESS_MAX_OUTPUT_BYTES = 65536;
 const HARNESS_LIMIT_LABEL = '64KB';
+const HARNESS_MEM_MARKER = '';
 let stdout = '';
 let totalStdoutBytes = 0;
 const customConsole = {
@@ -1603,6 +2161,9 @@ try {
 
     if (stdout.trim().length > 0) {
         process.stdout.write(stdout.trim());
+        if (HARNESS_MEM_MARKER) {
+            try { process.stderr.write('\n' + HARNESS_MEM_MARKER + ':' + Math.round(process.memoryUsage().rss / 1024) + '\n'); } catch(e) {}
+        }
         return;
     }
 
@@ -1655,6 +2216,9 @@ try {
         } else {
             process.stdout.write(String(res));
         }
+    }
+    if (HARNESS_MEM_MARKER) {
+        try { process.stderr.write('\n' + HARNESS_MEM_MARKER + ':' + Math.round(process.memoryUsage().rss / 1024) + '\n'); } catch(e) {}
     }
 } catch (e) {
     console.error(e.stack || e.message);
@@ -1742,6 +2306,12 @@ public class Runner {
                 if (parsedArgs.length > 0) printFormatted(parsedArgs[0]);
             } else {
                 printFormatted(result);
+            }
+            String __memMarker = "__IR_JAVA_MEM_MARKER__";
+            if (__memMarker.length() > 0 && !__memMarker.startsWith("__IR_JAVA_")) {
+                Runtime __rt = Runtime.getRuntime();
+                long __usedKb = Math.max(1L, (__rt.totalMemory() - __rt.freeMemory()) / 1024L);
+                System.err.println("\n" + __memMarker + ":" + __usedKb);
             }
         } catch (InvocationTargetException ite) {
             Throwable cause = ite.getCause() != null ? ite.getCause() : ite;
@@ -1993,11 +2563,17 @@ TS_RUNNER_TEMPLATE = r"""
         }
     }
     try {
+        let _memKb = 0;
         if (fs.existsSync('/sys/fs/cgroup/memory.peak')) {
             const bytes = parseInt(fs.readFileSync('/sys/fs/cgroup/memory.peak', 'utf8').trim(), 10);
-            if (Number.isFinite(bytes) && bytes > 0) {
-                process.stderr.write(`\n__IR_PEAK_MEM_KB__:${(bytes / 1024.0).toFixed(1)}\n`);
-            }
+            if (Number.isFinite(bytes) && bytes > 0) _memKb = bytes / 1024.0;
+        }
+        if (_memKb <= 0 && typeof process !== 'undefined' && process.memoryUsage) {
+            _memKb = Math.round(process.memoryUsage().rss / 1024);
+        }
+        if (_memKb > 0) {
+            const _mMarker = (typeof __HARNESS_MEM_MARKER__ !== 'undefined' && __HARNESS_MEM_MARKER__) ? __HARNESS_MEM_MARKER__ : '__IR_PEAK_MEM_KB__';
+            process.stderr.write(`\n${_mMarker}:${_memKb.toFixed(1)}\n`);
         }
     } catch (_) {}
 })();
@@ -2094,9 +2670,10 @@ async def execute_test_case(
 
 
 def _select_higher_priority_verdict(current_verdict: str, case_verdict: str) -> str:
-    """Apply verdict precedence: Compilation Error > OLE > Runtime Error > TLE > Wrong Answer > Accepted."""
+    """Apply verdict precedence: Compilation Error > MLE/OLE > Runtime Error > TLE > Wrong Answer > Accepted."""
     priority = {
-        "Compilation Error": 5,
+        "Compilation Error": 6,
+        "Memory Limit Exceeded": 5,
         "Output Limit Exceeded": 4,
         "Runtime Error": 3,
         "Time Limit Exceeded": 2,
@@ -2165,6 +2742,7 @@ async def _run_cases_with_session(
             "passed": run_res["passed"],
             "verdict": run_res["verdict"],
             "execution_time_ms": run_res["execution_time_ms"],
+            "memory_kb": run_res.get("memory_kb"),
             "actual_output": run_res["actual_output"],
             "expected_output": run_res["expected_output"],
             "input_data": run_res["input_data"],
@@ -2385,7 +2963,14 @@ async def evaluate_submission(
             passed_test_cases = sum(1 for r in test_case_results if r["passed"])
             score = compute_submission_score(passed_test_cases, total_test_cases, overall_verdict)
             max_exec_time = max((r.get("execution_time_ms", 0.0) for r in test_case_results), default=0.0)
-            peak_memory_kb = round(max(peak_memories), 1) if peak_memories else None
+            combined_memories = [
+                m for m in (
+                    list(peak_memories)
+                    + [r.get("memory_kb") for r in test_case_results if isinstance(r.get("memory_kb"), (int, float)) and r["memory_kb"] > 0]
+                )
+                if isinstance(m, (int, float)) and m > 0
+            ]
+            peak_memory_kb = round(max(combined_memories), 1) if combined_memories else None
 
             if submission.result:
                 submission.result.verdict = overall_verdict

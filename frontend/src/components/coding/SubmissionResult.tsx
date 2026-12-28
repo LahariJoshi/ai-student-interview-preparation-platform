@@ -87,6 +87,8 @@ export default function SubmissionResult({
 
   const isAccepted = verdict.toLowerCase().includes("accepted") || (passedCases === totalCases && totalCases > 0);
   const isTimeLimit = verdict.toLowerCase().includes("time");
+  const isMemoryLimit = verdict.toLowerCase().includes("memory");
+  const isOutputLimit = verdict.toLowerCase().includes("output limit");
   const isError =
     verdict.toLowerCase().includes("error") ||
     verdict.toLowerCase().includes("failed") ||
@@ -98,6 +100,22 @@ export default function SubmissionResult({
         <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-xs">
           <CheckCircle2 className="w-4 h-4 text-emerald-600" />
           <span>{isSubmission ? "Accepted" : "Sample Tests Passed"}</span>
+        </div>
+      );
+    }
+    if (isMemoryLimit) {
+      return (
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-purple-50 text-purple-700 border border-purple-200 font-bold text-xs">
+          <Cpu className="w-4 h-4 text-purple-600" />
+          <span>Memory Limit Exceeded</span>
+        </div>
+      );
+    }
+    if (isOutputLimit) {
+      return (
+        <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-50 text-amber-700 border border-amber-200 font-bold text-xs">
+          <AlertTriangle className="w-4 h-4 text-amber-600" />
+          <span>Output Limit Exceeded</span>
         </div>
       );
     }

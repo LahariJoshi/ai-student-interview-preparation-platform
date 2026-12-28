@@ -84,11 +84,21 @@ export default function CodeEditor({
     return "python";
   });
   const [code, setCode] = useState<string>("");
+  const [draftSavedAt, setDraftSavedAt] = useState<string | null>(null);
   const [lineCount, setLineCount] = useState<number>(1);
   const containerRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const highlightRef = useRef<HTMLPreElement>(null);
   const lineNumbersRef = useRef<HTMLDivElement>(null);
   const lastTriggerRef = useRef<number>(0);
+
+  const getDraftKey = (qId: string, lang: string) => `prepai_coding_draft_v1_${qId}_${lang}`;
+
+  const getStarterForLang = (lang: string) => {
+    const starter = starterCodeMap[lang];
+    if (starter && starter.trim()) return starter;
+    return SUPPORTED_LANGUAGES.find((l) => l.value === lang)?.defaultCode || "";
+  };
 
   const codeRef = useRef(code);
   const langRef = useRef(selectedLanguage);
@@ -127,14 +137,35 @@ export default function CodeEditor({
   }, [controlledLanguage, selectedLanguage]);
 
   useEffect(() => {
-    const starter = starterCodeMap[selectedLanguage];
-    if (starter && starter.trim()) {
-      setCode(starter);
-    } else {
-      const fallback = SUPPORTED_LANGUAGES.find((l) => l.value === selectedLanguage)?.defaultCode || "";
-      setCode(fallback);
-    }
+    try {
+      const saved = window.localStorage.getItem(getDraftKey(questionId, selectedLanguage));
+      if (saved && saved.trim()) {
+        setCode(saved);
+        setDraftSavedAt("Restored");
+        return;
+      }
+    } catch {}
+    setCode(getStarterForLang(selectedLanguage));
+    setDraftSavedAt(null);
   }, [questionId, selectedLanguage, starterCodeMap]);
+
+  useEffect(() => {
+    if (!questionId || !code) return;
+    const starter = getStarterForLang(selectedLanguage);
+    const timer = window.setTimeout(() => {
+      try {
+        const key = getDraftKey(questionId, selectedLanguage);
+        if (code === starter) {
+          window.localStorage.removeItem(key);
+          setDraftSavedAt(null);
+        } else {
+          window.localStorage.setItem(key, code);
+          setDraftSavedAt("Saved");
+        }
+      } catch {}
+    }, 400);
+    return () => window.clearTimeout(timer);
+  }, [code, questionId, selectedLanguage, starterCodeMap]);
 
   useEffect(() => {
     const lines = (code.match(/\n/g) || []).length + 1;
@@ -142,9 +173,51 @@ export default function CodeEditor({
   }, [code]);
 
   const handleScroll = () => {
-    if (textareaRef.current && lineNumbersRef.current) {
-      lineNumbersRef.current.scrollTop = textareaRef.current.scrollTop;
+    if (textareaRef.current) {
+      if (lineNumbersRef.current) {
+        lineNumbersRef.current.scrollTop = textareaRef.current.scrollTop;
+      }
+      if (highlightRef.current) {
+        highlightRef.current.scrollTop = textareaRef.current.scrollTop;
+        highlightRef.current.scrollLeft = textareaRef.current.scrollLeft;
+      }
     }
+  };
+
+  const escapeHtml = (str: string) =>
+    str
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;");
+
+  const highlightCode = (source: string, lang: string): string => {
+    const escaped = escapeHtml(source);
+    const kwSets: Record<string, string[]> = {
+      python: ["def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or", "import", "from", "as", "pass", "break", "continue", "None", "True", "False", "lambda", "try", "except", "finally", "with", "yield", "is"],
+      javascript: ["function", "const", "let", "var", "return", "if", "else", "for", "while", "of", "in", "new", "class", "extends", "true", "false", "null", "undefined", "break", "continue", "try", "catch", "finally", "async", "await", "typeof"],
+      typescript: ["function", "const", "let", "var", "return", "if", "else", "for", "while", "of", "in", "new", "class", "extends", "interface", "type", "true", "false", "null", "undefined", "break", "continue", "try", "catch", "finally", "async", "await", "number", "string", "boolean", "void", "any"],
+      java: ["public", "private", "protected", "class", "static", "void", "int", "long", "double", "float", "boolean", "char", "String", "return", "if", "else", "for", "while", "new", "true", "false", "null", "import", "break", "continue", "try", "catch", "final", "this"],
+      cpp: ["class", "public", "private", "protected", "struct", "using", "namespace", "std", "int", "long", "double", "float", "bool", "char", "string", "vector", "auto", "const", "void", "return", "if", "else", "for", "while", "true", "false", "nullptr", "include", "break", "continue"],
+    };
+    const kws = new Set(kwSets[lang] || kwSets.python);
+    const commentRe = lang === "python" ? /(#.*$)/gm : /(\/\/.*$)/gm;
+    const tokens: string[] = [];
+    const stash = (html: string) => {
+      const idx = tokens.push(html) - 1;
+      return `\u0000${idx}\u0000`;
+    };
+    let out = escaped.replace(commentRe, (m) => stash(`<span class="text-[#6A8BA6] italic">${m}</span>`));
+    out = out.replace(/(&quot;.*?&quot;|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g, (m) =>
+      stash(`<span class="text-[#98C379]">${m}</span>`)
+    );
+    out = out.replace(/\b(\d+(?:\.\d+)?)\b/g, (m) => stash(`<span class="text-[#F5A623]">${m}</span>`));
+    out = out.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g, (m) => {
+      if (kws.has(m)) {
+        return `<span class="text-[#61AFEF] font-semibold">${m}</span>`;
+      }
+      return m;
+    });
+    return out.replace(/\u0000(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || "");
   };
 
   const triggerRun = () => {
@@ -206,13 +279,6 @@ export default function CodeEditor({
 
   const handleLanguageChange = (newLang: string) => {
     if (newLang === selectedLanguage) return;
-    if (code.trim().length > 30) {
-      const confirmed = window.confirm(
-        "Changing language will reset editor to the new language template. Are you sure you want to proceed?"
-      );
-      if (!confirmed) return;
-    }
-
     setSelectedLanguage(newLang);
     if (onLanguageChange) {
       onLanguageChange(newLang);
@@ -223,13 +289,11 @@ export default function CodeEditor({
     const confirmed = window.confirm("Reset code back to the initial starter template?");
     if (!confirmed) return;
 
-    const starter = starterCodeMap[selectedLanguage];
-    if (starter && starter.trim()) {
-      setCode(starter);
-    } else {
-      const fallback = SUPPORTED_LANGUAGES.find((l) => l.value === selectedLanguage)?.defaultCode || "";
-      setCode(fallback);
-    }
+    try {
+      window.localStorage.removeItem(getDraftKey(questionId, selectedLanguage));
+    } catch {}
+    setCode(getStarterForLang(selectedLanguage));
+    setDraftSavedAt(null);
   };
 
   return (
@@ -302,20 +366,30 @@ export default function CodeEditor({
           ))}
         </div>
 
-        {/* Textarea Code Input */}
-        <textarea
-          ref={textareaRef}
-          value={code}
-          onChange={(e) => setCode(e.target.value)}
-          onKeyDown={handleKeyDown}
-          onScroll={handleScroll}
-          spellCheck={false}
-          autoCapitalize="off"
-          autoComplete="off"
-          autoCorrect="off"
-          placeholder="// Write your solution here..."
-          className="flex-1 bg-transparent text-[#E1EAF5] p-3 outline-none resize-none font-mono text-xs leading-6 selection:bg-[#123E63]/80 overflow-y-auto whitespace-pre tab-4"
-        />
+        {/* Syntax-Highlighted Overlay + Transparent Textarea */}
+        <div className="relative flex-1 min-h-[380px] overflow-hidden">
+          <pre
+            ref={highlightRef}
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 m-0 p-3 font-mono text-xs leading-6 whitespace-pre overflow-hidden text-[#E1EAF5]"
+            dangerouslySetInnerHTML={{
+              __html: highlightCode(code + "\n", selectedLanguage),
+            }}
+          />
+          <textarea
+            ref={textareaRef}
+            value={code}
+            onChange={(e) => setCode(e.target.value)}
+            onKeyDown={handleKeyDown}
+            onScroll={handleScroll}
+            spellCheck={false}
+            autoCapitalize="off"
+            autoComplete="off"
+            autoCorrect="off"
+            placeholder="// Write your solution here..."
+            className="relative z-10 w-full h-full min-h-[380px] bg-transparent text-transparent caret-white p-3 outline-none resize-none font-mono text-xs leading-6 selection:bg-[#123E63]/70 overflow-auto whitespace-pre tab-4"
+          />
+        </div>
       </div>
 
       {/* Editor Bottom Bar */}
@@ -324,6 +398,12 @@ export default function CodeEditor({
           <span>{lineCount} lines</span>
           <span>&bull;</span>
           <span>{code.length} characters</span>
+          {draftSavedAt && (
+            <>
+              <span>&bull;</span>
+              <span className="text-emerald-700 font-semibold">Draft {draftSavedAt}</span>
+            </>
+          )}
         </div>
 
         <div className="flex items-center gap-2.5">

@@ -73,7 +73,7 @@ ALLOWED_DIFFICULTIES = {"Easy", "Medium", "Hard"}
 ALLOWED_STATUSES = {"all", "solved", "unsolved"}
 ALLOWED_SORT_FIELDS = {"created_at", "title", "difficulty"}
 ALLOWED_SORT_ORDERS = {"asc", "desc"}
-ALLOWED_LANGUAGES = {"python", "javascript", "typescript", "java", "cpp", "rust"}
+ALLOWED_LANGUAGES = {"python", "javascript", "typescript", "java", "cpp"}
 ALLOWED_SUBMISSION_STATUSES = {"pending", "running", "completed", "failed"}
 
 
@@ -198,6 +198,11 @@ class SubmissionCreate(BaseModel):
     @classmethod
     def validate_language(cls, v: str) -> str:
         clean = v.strip().lower()
+        if clean == "c++":
+            clean = "cpp"
+        if clean == "rust":
+            # Defer explicit unsupported-language rejection to execution_policy (HTTP 400)
+            return clean
         if clean not in ALLOWED_LANGUAGES:
             raise ValueError(
                 f"Language '{v}' is not supported. Supported languages: {', '.join(sorted(ALLOWED_LANGUAGES))}"
@@ -250,6 +255,11 @@ class CodeRunRequest(BaseModel):
     @classmethod
     def validate_language(cls, v: str) -> str:
         clean = v.strip().lower()
+        if clean == "c++":
+            clean = "cpp"
+        if clean == "rust":
+            # Defer explicit unsupported-language rejection to execution_policy (HTTP 400)
+            return clean
         if clean not in ALLOWED_LANGUAGES:
             raise ValueError(
                 f"Language '{v}' is not supported. Supported languages: {', '.join(sorted(ALLOWED_LANGUAGES))}"
@@ -408,6 +418,8 @@ class CodingProgressSummaryOut(BaseModel):
     total_questions_attempted: int
     total_questions_solved: int
     solve_rate_percentage: float
+    submission_accuracy_percentage: float = 0.0
+    first_attempt_accuracy_percentage: float = 0.0
     total_submissions: int
     overall_coding_score: float
     easy_solved: int

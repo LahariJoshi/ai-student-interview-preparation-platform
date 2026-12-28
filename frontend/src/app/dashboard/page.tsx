@@ -41,7 +41,7 @@ export default function PerformanceDashboardPage() {
     atsScore: null,
     resumeQualityScore: null,
     codingSolved: 0,
-    codingTotal: 222,
+    codingTotal: 0,
     codingAccuracy: 0,
     interviewCount: 0,
     interviewAvgScore: null,

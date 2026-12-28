@@ -966,7 +966,7 @@ async def test_step32_host_vs_docker_paths_oom_and_cpp_ole(
         )
         assert oom_res.status_code == 200
         oom_data = oom_res.json()
-        assert oom_data["verdict"] == "Runtime Error"
+        assert oom_data["verdict"] == "Memory Limit Exceeded"
         assert "oom killed" in oom_data["error_message"].lower()
 
     with patch(
@@ -1180,7 +1180,7 @@ async def test_step33_all_verdicts_hidden_confidentiality_and_sample_preservatio
             "python",
             "a = [1] * 10**9",
             lambda req: CodeExecutionResult(137, "", "", False, False, True, 50.0, "docker", "cid"),
-            "Runtime Error",
+            "Memory Limit Exceeded",
             0,
         ),
         (

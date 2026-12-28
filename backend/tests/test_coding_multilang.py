@@ -70,21 +70,58 @@ async def test_java_compilation_error():
 
 @pytest.mark.asyncio
 async def test_cpp_graceful_handling():
-    """Verify that C++ execution returns structured message if g++ is not installed."""
+    """Verify C++ runs via Docker sandbox (or host compiler), and fails gracefully otherwise."""
+    from app.core.config import settings
+    from app.modules.coding.services.execution_policy import ExecutionPolicyError
+    from app.modules.coding.services.sandbox_runner import verify_docker_daemon_and_image
+
     code = "#include <iostream>\nint main() { std::cout << 42; return 0; }"
-    result = await execute_test_case(
-        code=code,
-        language="cpp",
-        input_data="",
-        expected_output="42",
-        is_sample=True,
-    )
-    if not shutil.which("g++") and not shutil.which("clang++"):
-        assert result["passed"] is False
-        assert result["verdict"] == "Compilation Error"
-        assert "cpp" in result["error_message"].lower()
-    else:
+    docker_ok, _ = verify_docker_daemon_and_image("cpp", app_settings=settings)
+    host_compiler = bool(shutil.which("g++") or shutil.which("clang++"))
+
+    if docker_ok:
+        result = await execute_test_case(
+            code=code,
+            language="cpp",
+            input_data="",
+            expected_output="42",
+            is_sample=True,
+        )
         assert result["passed"] is True
+        assert result["verdict"] == "Passed"
+        assert result["actual_output"] == "42"
+    elif not host_compiler:
+        if settings.is_development() and settings.ALLOW_HOST_CODE_EXECUTION_FALLBACK:
+            result = await execute_test_case(
+                code=code,
+                language="cpp",
+                input_data="",
+                expected_output="42",
+                is_sample=True,
+            )
+            assert result["passed"] is False
+            assert result["verdict"] == "Compilation Error"
+            assert "cpp" in result["error_message"].lower()
+        else:
+            with pytest.raises(ExecutionPolicyError) as exc_info:
+                await execute_test_case(
+                    code=code,
+                    language="cpp",
+                    input_data="",
+                    expected_output="42",
+                    is_sample=True,
+                )
+            assert exc_info.value.status_code == 503
+    else:
+        result = await execute_test_case(
+            code=code,
+            language="cpp",
+            input_data="",
+            expected_output="42",
+            is_sample=True,
+        )
+        assert result["passed"] is True
+        assert result["verdict"] == "Passed"
         assert result["actual_output"] == "42"
 
 
