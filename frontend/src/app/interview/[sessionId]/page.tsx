@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import { apiFetch } from "@/lib/api";
@@ -30,6 +30,8 @@ export default function ActiveInterviewRoom() {
   const [isVoiceResponse, setIsVoiceResponse] = useState(false);
   const [deliveryMetrics, setDeliveryMetrics] = useState<any>(null);
   const [audioDuration, setAudioDuration] = useState<number>(0);
+  const [audioFilePath, setAudioFilePath] = useState<string | null>(null);
+  const [isAutoExpiring, setIsAutoExpiring] = useState(false);
 
   const [isFetchingSession, setIsFetchingSession] = useState(true);
   const [isSubmittingAnswer, setIsSubmittingAnswer] = useState(false);
@@ -37,6 +39,55 @@ export default function ActiveInterviewRoom() {
   const [isEndingSession, setIsEndingSession] = useState(false);
   const [showEndConfirm, setShowEndConfirm] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  const autoEndingRef = useRef(false);
+  const draftKey = currentQuestion ? `interview_draft_${sessionId}_${currentQuestion.id}` : null;
+
+  // Restore non-empty draft answer from sessionStorage after refresh/navigation
+  useEffect(() => {
+    if (!draftKey || typeof window === "undefined") return;
+    try {
+      const saved = window.sessionStorage.getItem(draftKey);
+      if (saved) {
+        const parsed = JSON.parse(saved);
+        if (parsed?.answerText && typeof parsed.answerText === "string") {
+          setAnswerText(parsed.answerText);
+          setIsVoiceResponse(Boolean(parsed.isVoiceResponse));
+          setDeliveryMetrics(parsed.deliveryMetrics || null);
+          setAudioDuration(Number(parsed.audioDuration || 0));
+          setAudioFilePath(parsed.audioFilePath || null);
+        }
+      }
+    } catch {}
+  }, [draftKey]);
+
+  // Persist non-empty draft answer safely across refresh/navigation
+  useEffect(() => {
+    if (!draftKey || typeof window === "undefined") return;
+    try {
+      if (answerText.trim()) {
+        window.sessionStorage.setItem(
+          draftKey,
+          JSON.stringify({
+            answerText,
+            isVoiceResponse,
+            deliveryMetrics,
+            audioDuration,
+            audioFilePath,
+          })
+        );
+      } else {
+        window.sessionStorage.removeItem(draftKey);
+      }
+    } catch {}
+  }, [draftKey, answerText, isVoiceResponse, deliveryMetrics, audioDuration, audioFilePath]);
+
+  const clearDraft = useCallback(() => {
+    if (!draftKey || typeof window === "undefined") return;
+    try {
+      window.sessionStorage.removeItem(draftKey);
+    } catch {}
+  }, [draftKey]);
 
   // Progressive answer evaluation stage timers for transparent user feedback
   useEffect(() => {
@@ -86,16 +137,79 @@ export default function ActiveInterviewRoom() {
     }
   };
 
-  const handleVoiceTranscriptReady = (transcript: string, metrics: any, duration: number) => {
-    setAnswerText((prev) => (prev ? `${prev} ${transcript}` : transcript));
+  const handleVoiceTranscriptReady = (
+    transcript: string,
+    metrics: any,
+    duration: number,
+    uploadedAudioPath?: string | null
+  ) => {
+    const clean = transcript && transcript !== "Voice answer recorded." ? transcript : "";
+    if (clean) {
+      setAnswerText((prev) => (prev ? `${prev} ${clean}` : clean));
+    }
     setIsVoiceResponse(true);
     setDeliveryMetrics(metrics);
     setAudioDuration(duration);
+    if (uploadedAudioPath) {
+      setAudioFilePath(uploadedAudioPath);
+    }
   };
+
+  const handleTimeExpired = useCallback(async () => {
+    if (autoEndingRef.current) return;
+    autoEndingRef.current = true;
+    setIsAutoExpiring(true);
+    setIsEndingSession(true);
+    setShowEndConfirm(false);
+    setErrorMsg(null);
+
+    try {
+      // Preserve and submit any non-empty draft answer before finalizing
+      const trimmedDraft = answerText.trim();
+      if (trimmedDraft && currentQuestion && !isSubmittingAnswer) {
+        try {
+          await apiFetch<AnswerOut>(`/interviews/sessions/${sessionId}/answers`, {
+            method: "POST",
+            body: JSON.stringify({
+              question_id: currentQuestion.id,
+              answer_text: trimmedDraft,
+              is_voice_response: isVoiceResponse,
+              duration_seconds: audioDuration > 0 ? audioDuration : undefined,
+              delivery_metrics: deliveryMetrics || undefined,
+              audio_file_path: audioFilePath || undefined,
+              is_final_draft: true,
+            }),
+          });
+          clearDraft();
+        } catch (draftErr) {
+          console.warn("Draft auto-save failed on expiry:", draftErr);
+        }
+      }
+
+      await apiFetch<InterviewSessionOut>(`/interviews/sessions/${sessionId}/end`, {
+        method: "POST",
+      });
+      router.push(`/interview/${sessionId}/results?autoEnded=1`);
+    } catch (err: any) {
+      setErrorMsg(err.message || "Time expired. Attempting to load your saved results...");
+      router.push(`/interview/${sessionId}/results?autoEnded=1`);
+    }
+  }, [
+    answerText,
+    audioDuration,
+    audioFilePath,
+    clearDraft,
+    currentQuestion,
+    deliveryMetrics,
+    isSubmittingAnswer,
+    isVoiceResponse,
+    router,
+    sessionId,
+  ]);
 
   const handleSubmitAnswer = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
-    if (!answerText.trim() || !currentQuestion || isSubmittingAnswer) return;
+    if (!answerText.trim() || !currentQuestion || isSubmittingAnswer || isAutoExpiring) return;
 
     setIsSubmittingAnswer(true);
     setEvalStage(0);
@@ -110,14 +224,17 @@ export default function ActiveInterviewRoom() {
           is_voice_response: isVoiceResponse,
           duration_seconds: audioDuration > 0 ? audioDuration : undefined,
           delivery_metrics: deliveryMetrics || undefined,
+          audio_file_path: audioFilePath || undefined,
         }),
       });
 
-      // Clear answer text ONLY upon verified successful submission
+      // Clear draft & answer state ONLY upon verified successful submission
+      clearDraft();
       setAnswerText("");
       setIsVoiceResponse(false);
       setDeliveryMetrics(null);
       setAudioDuration(0);
+      setAudioFilePath(null);
 
       if (session && session.current_question_index + 1 >= session.total_questions) {
         await handleEndInterview();
@@ -126,16 +243,21 @@ export default function ActiveInterviewRoom() {
       }
     } catch (err: any) {
       const errMsg = err.message || "Failed to submit answer.";
+      if (errMsg.toLowerCase().includes("time has expired")) {
+        await handleTimeExpired();
+        return;
+      }
       // If 409 Conflict, an answer was already recorded for this question
       if (errMsg.toLowerCase().includes("already been submitted") || err.status === 409) {
         setErrorMsg("An answer for this question was already recorded. Advancing to the next question...");
+        clearDraft();
         setAnswerText("");
         setTimeout(() => {
           fetchSessionAndQuestion();
         }, 1200);
       } else {
         setErrorMsg(errMsg);
-        // Candidate typed answer remains preserved in answerText
+        // Candidate typed answer remains preserved in answerText & sessionStorage
       }
     } finally {
       setIsSubmittingAnswer(false);
@@ -212,20 +334,35 @@ export default function ActiveInterviewRoom() {
         <div className="flex items-center gap-3 self-end sm:self-auto">
           {session && (
             <InterviewTimer
+              sessionId={session.id}
               totalMinutes={session.duration_minutes}
-              onTimeExpired={() => setShowEndConfirm(true)}
+              expiresAt={session.expires_at}
+              serverTime={session.server_time}
+              onTimeExpired={handleTimeExpired}
             />
           )}
 
           <button
             onClick={() => setShowEndConfirm(true)}
-            className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 text-xs font-bold rounded-xl transition"
+            disabled={isEndingSession}
+            className="flex items-center gap-1.5 px-3 py-1.5 bg-red-50 hover:bg-red-100 border border-red-200 text-red-600 text-xs font-bold rounded-xl transition disabled:opacity-50"
           >
             <LogOut className="w-3.5 h-3.5" />
             <span>Finish Early</span>
           </button>
         </div>
       </div>
+
+      {isAutoExpiring && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="p-3 bg-amber-50 border border-amber-200 text-amber-800 rounded-xl text-xs font-semibold flex items-center gap-2"
+        >
+          <Loader2 className="w-4 h-4 animate-spin text-amber-600" />
+          <span>Time expired — saving your draft response and finalizing your interview report...</span>
+        </div>
+      )}
 
       {/* Progress Bar */}
       <div className="w-full bg-[#E5E9EF] h-1.5 rounded-full overflow-hidden">
@@ -245,16 +382,35 @@ export default function ActiveInterviewRoom() {
       {/* Current Question Display Card */}
       {currentQuestion && (
         <div className="bg-white rounded-2xl p-6 sm:p-7 shadow-card border border-[#E5E9EF] space-y-4">
-          <div className="flex items-center justify-between text-xs text-[#8993A0] border-b border-[#E5E9EF] pb-3">
-            <span className="uppercase tracking-wider font-bold text-[#123E63]">
-              Category: {currentQuestion.category.replace("_", " ")}
-            </span>
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#8993A0] border-b border-[#E5E9EF] pb-3">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="uppercase tracking-wider font-bold text-[#123E63]">
+                Category: {currentQuestion.category.replace("_", " ")}
+              </span>
+              <span className="bg-[#F1F3F6] px-2 py-0.5 rounded-md text-[#123E63] font-semibold text-[10px]">
+                {currentQuestion.difficulty}
+              </span>
+              {currentQuestion.is_follow_up && (
+                <span
+                  title={currentQuestion.adaptive_reason || "Adaptive follow-up based on your previous answer"}
+                  className="inline-flex items-center gap-1 bg-amber-50 border border-amber-200 text-amber-800 px-2 py-0.5 rounded-full font-bold text-[10px]"
+                >
+                  <Sparkles className="w-3 h-3 text-[#F5A623]" />
+                  Adaptive Follow-up
+                </span>
+              )}
+            </div>
             {currentQuestion.topic_or_skill && (
               <span className="bg-[#F1F3F6] px-2.5 py-0.5 rounded-md text-[#202B38] font-semibold text-[11px]">
                 Topic: {currentQuestion.topic_or_skill}
               </span>
             )}
           </div>
+          {currentQuestion.is_follow_up && currentQuestion.adaptive_reason && (
+            <p className="text-[11px] text-amber-700 bg-amber-50/70 border border-amber-100 rounded-lg px-3 py-1.5">
+              {currentQuestion.adaptive_reason}
+            </p>
+          )}
 
           <p className="text-base sm:text-lg font-bold text-[#202B38] leading-relaxed">
             {currentQuestion.question_text}

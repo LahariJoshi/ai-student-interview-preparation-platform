@@ -23,6 +23,7 @@ import {
   Target,
   Cpu,
   Info,
+  Clock,
 } from "lucide-react";
 import { InterviewResultsResponse } from "@/types/interview";
 
@@ -92,6 +93,17 @@ export default function InterviewResultsPage() {
     return "text-amber-700 border-amber-200 bg-amber-50";
   };
 
+  const formatDurationUsed = (seconds?: number | null) => {
+    if (seconds === null || seconds === undefined || seconds <= 0) return null;
+    const total = Math.round(seconds);
+    const mins = Math.floor(total / 60);
+    const secs = total % 60;
+    return mins > 0 ? `${mins}m ${secs}s` : `${secs}s`;
+  };
+
+  const durationLabel = formatDurationUsed(results.duration_seconds_used);
+  const answeredCount = results.answered_count ?? results.answers.length;
+
   return (
     <div className="space-y-6">
       {/* Top Header */}
@@ -126,12 +138,18 @@ export default function InterviewResultsPage() {
                 Standard Rubric Evaluation
               </span>
             )}
+            {results.auto_ended && (
+              <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-rose-50 text-rose-700 border border-rose-200 text-xs font-semibold">
+                <Clock className="w-3.5 h-3.5 text-rose-500" />
+                Auto-Ended (Time Expired)
+              </span>
+            )}
           </div>
           <h1 className="text-2xl font-bold text-[#202B38] tracking-tight">
             Session Evaluation & Feedback
           </h1>
           <p className="text-[#8993A0] text-xs mt-1">
-            Target Role: <span className="text-[#202B38] font-semibold">{results.target_role}</span> • Level: {results.experience_level} • {new Date(results.started_at).toLocaleDateString()}
+            Target Role: <span className="text-[#202B38] font-semibold">{results.target_role}</span> • Level: {results.experience_level} • {new Date(results.started_at).toLocaleDateString()} • {answeredCount}/{results.total_questions} answered{durationLabel ? ` • Duration: ${durationLabel}` : ""}
           </p>
         </div>
 
@@ -231,6 +249,65 @@ export default function InterviewResultsPage() {
         </div>
       </div>
 
+      {/* Auto-Ended Notice */}
+      {results.auto_ended && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="bg-rose-50/80 border border-rose-200 rounded-2xl p-4 flex items-start gap-3 text-xs text-rose-800"
+        >
+          <Clock className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+          <div className="space-y-0.5">
+            <p className="font-bold text-rose-900">Session Automatically Completed When Time Expired</p>
+            <p className="text-rose-700 leading-relaxed text-[11px]">
+              Your interview timer reached 0:00. All submitted responses (including any active draft answer saved at expiry) were evaluated and stored here.
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Session-Wide Voice Delivery Summary (only when real voice answers exist) */}
+      {results.voice_summary && results.voice_summary.voice_answer_count > 0 && (
+        <div className="bg-white border border-[#E5E9EF] rounded-2xl p-5 shadow-sm space-y-3">
+          <div className="flex items-center justify-between flex-wrap gap-2">
+            <h3 className="text-sm font-bold text-[#202B38] flex items-center gap-2">
+              <Volume2 className="w-4 h-4 text-[#F5A623]" />
+              Voice Delivery Analysis ({results.voice_summary.voice_answer_count} voice {results.voice_summary.voice_answer_count === 1 ? "answer" : "answers"})
+            </h3>
+            {results.voice_summary.avg_stt_confidence !== null && results.voice_summary.avg_stt_confidence !== undefined && (
+              <span className="text-[11px] font-medium text-[#8993A0]">
+                STT Confidence: <strong className="text-[#202B38]">{Math.round(results.voice_summary.avg_stt_confidence * 100)}%</strong>
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="bg-[#F8FAFC] border border-[#E5E9EF] rounded-xl p-3">
+              <span className="text-[10px] uppercase font-semibold text-[#8993A0] block">Avg Speaking Speed</span>
+              <span className="text-lg font-extrabold text-[#123E63]">{results.voice_summary.avg_speaking_rate_wpm} <span className="text-xs font-normal text-[#8993A0]">WPM</span></span>
+            </div>
+            <div className="bg-[#F8FAFC] border border-[#E5E9EF] rounded-xl p-3">
+              <span className="text-[10px] uppercase font-semibold text-[#8993A0] block">Filler Words</span>
+              <span className="text-lg font-extrabold text-[#202B38]">{results.voice_summary.total_filler_count} <span className="text-xs font-normal text-[#8993A0]">({results.voice_summary.avg_filler_rate_per_min}/min)</span></span>
+            </div>
+            <div className="bg-[#F8FAFC] border border-[#E5E9EF] rounded-xl p-3">
+              <span className="text-[10px] uppercase font-semibold text-[#8993A0] block">Pauses</span>
+              <span className="text-lg font-extrabold text-[#202B38]">{results.voice_summary.total_pause_count} <span className="text-xs font-normal text-[#8993A0]">(avg {results.voice_summary.avg_pause_seconds}s)</span></span>
+              {results.voice_summary.total_long_pause_count > 0 && (
+                <span className="text-[10px] text-amber-700 block">{results.voice_summary.total_long_pause_count} long pause(s)</span>
+              )}
+            </div>
+            <div className="bg-[#F8FAFC] border border-[#E5E9EF] rounded-xl p-3">
+              <span className="text-[10px] uppercase font-semibold text-[#8993A0] block">Voice Fluency Score</span>
+              <span className="text-lg font-extrabold text-emerald-700">
+                {results.voice_summary.voice_fluency_score !== null && results.voice_summary.voice_fluency_score !== undefined
+                  ? `${Math.round(results.voice_summary.voice_fluency_score)}/100`
+                  : "N/A"}
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Strengths & Weaknesses Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         {/* Strengths */}
@@ -312,13 +389,25 @@ export default function InterviewResultsPage() {
           return (
             <div key={q.id} className="bg-white border border-[#E5E9EF] rounded-2xl p-6 shadow-sm space-y-4">
               <div className="flex flex-col md:flex-row md:items-center justify-between gap-2 border-b border-[#E5E9EF] pb-3">
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="w-6 h-6 rounded-lg bg-[#123E63] text-white font-bold text-xs flex items-center justify-center">
                     {idx + 1}
                   </span>
                   <span className="text-[11px] font-semibold text-[#8993A0] uppercase">
                     {q.category.replace("_", " ")} {q.topic_or_skill ? `• ${q.topic_or_skill}` : ""}
                   </span>
+                  <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#F1F3F6] text-[#123E63]">
+                    {q.difficulty}
+                  </span>
+                  {q.is_follow_up && (
+                    <span
+                      title={q.adaptive_reason || "Adaptive follow-up question"}
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200"
+                    >
+                      <Sparkles className="w-3 h-3 text-[#F5A623]" />
+                      Follow-up
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -365,25 +454,149 @@ export default function InterviewResultsPage() {
                   </p>
 
                   {/* Delivery metrics if voice */}
-                  {matchingAnswer.delivery_metrics && matchingAnswer.delivery_metrics.speaking_rate_wpm ? (
-                    <div className="pt-2 border-t border-[#E5E9EF] text-xs text-[#8993A0] flex flex-wrap gap-4">
-                      <span>
-                        Pacing: <strong className="text-[#202B38]">{matchingAnswer.delivery_metrics.speaking_rate_wpm} WPM</strong>
-                      </span>
-                      <span>
-                        Fillers: <strong className="text-[#202B38]">{matchingAnswer.delivery_metrics.filler_count || 0}</strong>
-                      </span>
-                      <span className="italic text-[#8993A0]">
-                        {matchingAnswer.delivery_metrics.pacing_verdict}
-                      </span>
+                  {matchingAnswer.is_voice_response && matchingAnswer.delivery_metrics && (
+                    <div className="pt-2 border-t border-[#E5E9EF] space-y-2 text-xs">
+                      <div className="flex flex-wrap gap-3 text-[#8993A0]">
+                        {matchingAnswer.delivery_metrics.speaking_rate_wpm ? (
+                          <span>
+                            Pace: <strong className="text-[#202B38]">{matchingAnswer.delivery_metrics.speaking_rate_wpm} WPM</strong>
+                          </span>
+                        ) : null}
+                        <span>
+                          Fillers: <strong className="text-[#202B38]">{matchingAnswer.delivery_metrics.filler_count ?? 0}</strong>
+                          {matchingAnswer.delivery_metrics.filler_rate_per_min !== undefined
+                            ? ` (${matchingAnswer.delivery_metrics.filler_rate_per_min}/min)`
+                            : ""}
+                        </span>
+                        {matchingAnswer.delivery_metrics.pause_count !== undefined && (
+                          <span>
+                            Pauses: <strong className="text-[#202B38]">{matchingAnswer.delivery_metrics.pause_count}</strong>
+                            {matchingAnswer.delivery_metrics.total_pause_seconds
+                              ? ` (${matchingAnswer.delivery_metrics.total_pause_seconds}s total)`
+                              : ""}
+                          </span>
+                        )}
+                        {matchingAnswer.delivery_metrics.fluency_score !== null &&
+                          matchingAnswer.delivery_metrics.fluency_score !== undefined && (
+                            <span className="text-emerald-700 font-semibold">
+                              Fluency: {Math.round(matchingAnswer.delivery_metrics.fluency_score)}/100
+                            </span>
+                          )}
+                      </div>
+                      {matchingAnswer.delivery_metrics.filler_words && matchingAnswer.delivery_metrics.filler_words.length > 0 && (
+                        <p className="text-[11px] text-[#8993A0]">
+                          Detected fillers: <span className="text-[#202B38] font-medium">{matchingAnswer.delivery_metrics.filler_words.join(", ")}</span>
+                        </p>
+                      )}
+                      {(matchingAnswer.delivery_metrics.fluency_verdict || matchingAnswer.delivery_metrics.pacing_verdict) && (
+                        <p className="italic text-[11px] text-[#8993A0]">
+                          {matchingAnswer.delivery_metrics.fluency_verdict || matchingAnswer.delivery_metrics.pacing_verdict}
+                        </p>
+                      )}
                     </div>
-                  ) : null}
+                  )}
+
+                  {/* Per-Question 4-Criterion Rubric Scores */}
+                  {(matchingAnswer.relevance_score !== null ||
+                    matchingAnswer.technical_accuracy_score !== null ||
+                    matchingAnswer.completeness_score !== null ||
+                    matchingAnswer.clarity_score !== null) && (
+                    <div className="pt-2 border-t border-[#E5E9EF] space-y-2.5">
+                      <span className="font-semibold text-[#123E63] text-xs block">Rubric Criteria Scores</span>
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2.5">
+                        {[
+                          { label: "Relevance", val: matchingAnswer.relevance_score },
+                          {
+                            label: "Technical Accuracy",
+                            val: matchingAnswer.technical_accuracy_score,
+                            naLabel: "N/A",
+                          },
+                          { label: "Completeness", val: matchingAnswer.completeness_score },
+                          { label: "Clarity", val: matchingAnswer.clarity_score },
+                        ].map((crit) => (
+                          <div key={crit.label} className="bg-white border border-[#E5E9EF] rounded-lg p-2.5 space-y-1">
+                            <div className="flex items-center justify-between text-[10px]">
+                              <span className="text-[#8993A0] font-semibold truncate">{crit.label}</span>
+                              <span className="font-bold text-[#202B38]">
+                                {crit.val !== null && crit.val !== undefined
+                                  ? `${Math.round(crit.val)}`
+                                  : crit.naLabel || "—"}
+                              </span>
+                            </div>
+                            <div className="h-1.5 w-full bg-[#F1F3F6] rounded-full overflow-hidden">
+                              <div
+                                className={`h-full rounded-full ${
+                                  (crit.val ?? 0) >= 80
+                                    ? "bg-emerald-500"
+                                    : (crit.val ?? 0) >= 60
+                                    ? "bg-[#123E63]"
+                                    : "bg-[#F5A623]"
+                                }`}
+                                style={{
+                                  width:
+                                    crit.val !== null && crit.val !== undefined
+                                      ? `${Math.max(0, Math.min(100, crit.val))}%`
+                                      : "0%",
+                                }}
+                              />
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+
+                      {matchingAnswer.scoring_breakdown && matchingAnswer.scoring_breakdown.length > 0 && (
+                        <div className="overflow-x-auto">
+                          <table className="w-full text-left border-collapse text-[11px] bg-white border border-[#E5E9EF] rounded-lg overflow-hidden">
+                            <thead>
+                              <tr className="bg-[#F1F3F6] text-[#8993A0] font-semibold uppercase text-[10px]">
+                                <th className="py-1.5 px-2.5">Criterion</th>
+                                <th className="py-1.5 px-2.5">Weight</th>
+                                <th className="py-1.5 px-2.5">Score</th>
+                                <th className="py-1.5 px-2.5">Pts</th>
+                                <th className="py-1.5 px-2.5">Rating</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-[#E5E9EF]">
+                              {matchingAnswer.scoring_breakdown.map((row, ri) => (
+                                <tr key={ri} title={row.explanation}>
+                                  <td className="py-1.5 px-2.5 font-medium text-[#202B38]">{row.criterion}</td>
+                                  <td className="py-1.5 px-2.5 text-[#8993A0]">{Math.round(row.weight * 100)}%</td>
+                                  <td className="py-1.5 px-2.5 font-semibold text-[#202B38]">{Math.round(row.score)}</td>
+                                  <td className="py-1.5 px-2.5 text-[#123E63] font-semibold">{row.weighted_points.toFixed(1)}</td>
+                                  <td className="py-1.5 px-2.5">
+                                    <span className="text-[10px] font-semibold text-[#8993A0]">{row.band}</span>
+                                  </td>
+                                </tr>
+                              ))}
+                            </tbody>
+                          </table>
+                        </div>
+                      )}
+                    </div>
+                  )}
 
                   {/* Feedback and suggestions */}
                   {matchingAnswer.detailed_feedback && (
                     <div className="pt-2 border-t border-[#E5E9EF] space-y-1 text-xs">
                       <span className="font-semibold text-[#123E63]">Evaluation Feedback:</span>
                       <p className="text-[#202B38] leading-relaxed">{matchingAnswer.detailed_feedback}</p>
+                    </div>
+                  )}
+
+                  {/* Concepts to revise */}
+                  {matchingAnswer.concepts_to_revise && matchingAnswer.concepts_to_revise.length > 0 && (
+                    <div className="space-y-1.5 text-xs pt-1">
+                      <span className="font-semibold text-[#123E63]">Concepts to Revise:</span>
+                      <div className="flex flex-wrap gap-1.5">
+                        {matchingAnswer.concepts_to_revise.map((concept, ci) => (
+                          <span
+                            key={ci}
+                            className="px-2.5 py-0.5 rounded-full bg-white border border-[#E5E9EF] text-[#123E63] text-[11px] font-medium"
+                          >
+                            {concept}
+                          </span>
+                        ))}
+                      </div>
                     </div>
                   )}
 

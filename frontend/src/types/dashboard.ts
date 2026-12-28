@@ -9,6 +9,9 @@ export interface MetricSummary {
   coding_accuracy: number | null;
   interview_count: number;
   interview_avg_score: number | null;
+  interview_technical_avg?: number | null;
+  interview_communication_avg?: number | null;
+  interview_voice_fluency_avg?: number | null;
   readiness_score: number;
 }
 

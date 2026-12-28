@@ -45,17 +45,22 @@ export default function PerformanceDashboardPage() {
     codingAccuracy: 0,
     interviewCount: 0,
     interviewAvgScore: null,
+    interviewTechnicalAvg: null,
+    interviewCommunicationAvg: null,
+    interviewVoiceFluencyAvg: null,
     readinessScore: 0,
   });
 
   const [overview, setOverview] = useState<DashboardOverviewResponse | null>(null);
   const [history, setHistory] = useState<DashboardAssessmentRecord[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [filterType, setFilterType] = useState<string>("all");
 
   useEffect(() => {
     async function fetchPerformanceData() {
       setLoading(true);
+      setErrorMsg(null);
       try {
         // Fetch unified dashboard overview from backend API
         const data = await apiFetch<DashboardOverviewResponse>("/dashboard/overview");
@@ -69,12 +74,16 @@ export default function PerformanceDashboardPage() {
           codingAccuracy: data.metrics.coding_accuracy !== null ? data.metrics.coding_accuracy : 0,
           interviewCount: data.metrics.interview_count,
           interviewAvgScore: data.metrics.interview_avg_score,
+          interviewTechnicalAvg: data.metrics.interview_technical_avg ?? null,
+          interviewCommunicationAvg: data.metrics.interview_communication_avg ?? null,
+          interviewVoiceFluencyAvg: data.metrics.interview_voice_fluency_avg ?? null,
           readinessScore: data.metrics.readiness_score,
         });
 
         setHistory(data.recent_history || []);
-      } catch (e) {
+      } catch (e: any) {
         console.error("Dashboard overview error:", e);
+        setErrorMsg(e?.message || "Unable to load dashboard analytics right now.");
       } finally {
         setLoading(false);
       }
@@ -118,6 +127,16 @@ export default function PerformanceDashboardPage() {
         </div>
       </div>
 
+      {/* Error banner if dashboard overview fails */}
+      {errorMsg && (
+        <div
+          role="alert"
+          className="p-3.5 rounded-xl bg-rose-50 border border-rose-200 text-rose-700 text-xs font-medium"
+        >
+          {errorMsg}
+        </div>
+      )}
+
       {/* 1. Four Top Summary Cards matching reference proportions */}
       <MetricCards data={metrics} isLoading={loading && authLoading} />
 
@@ -146,6 +165,8 @@ export default function PerformanceDashboardPage() {
             resumeQualityScore={metrics.resumeQualityScore}
             codingAccuracy={metrics.codingAccuracy}
             interviewScore={metrics.interviewAvgScore}
+            interviewCommunicationAvg={metrics.interviewCommunicationAvg}
+            interviewVoiceFluencyAvg={metrics.interviewVoiceFluencyAvg}
           />
         </div>
       </div>

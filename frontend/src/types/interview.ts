@@ -7,6 +7,38 @@ export interface QuestionOut {
   topic_or_skill?: string | null;
   expected_key_points: string[];
   reference_answer?: string | null;
+  evaluation_rubric?: Record<string, any> | null;
+  is_follow_up?: boolean;
+  adaptive_reason?: string | null;
+}
+
+export interface ScoringBreakdownItem {
+  criterion: string;
+  score: number;
+  weight: number;
+  weighted_points: number;
+  band: string;
+  explanation: string;
+}
+
+export interface DeliveryMetrics {
+  words_count?: number;
+  speaking_rate_wpm?: number;
+  pacing_verdict?: string;
+  filler_words?: string[];
+  filler_count?: number;
+  filler_rate_per_min?: number;
+  duration_seconds?: number;
+  active_speaking_seconds?: number;
+  pause_count?: number;
+  long_pause_count?: number;
+  total_pause_seconds?: number;
+  avg_pause_seconds?: number;
+  pause_stats_measured?: boolean;
+  fluency_score?: number | null;
+  fluency_verdict?: string;
+  delivery_tips?: string[];
+  stt_confidence?: number;
 }
 
 export interface AnswerOut {
@@ -22,14 +54,8 @@ export interface AnswerOut {
   detailed_feedback?: string | null;
   improvement_tips?: string[];
   concepts_to_revise?: string[];
-  delivery_metrics?: {
-    words_count?: number;
-    speaking_rate_wpm?: number;
-    pacing_verdict?: string;
-    filler_words?: string[];
-    filler_count?: number;
-    duration_seconds?: number;
-  } | null;
+  scoring_breakdown?: ScoringBreakdownItem[] | null;
+  delivery_metrics?: DeliveryMetrics | null;
   evaluation_source?: "ollama" | "offline_fallback" | string | null;
   submitted_at: string;
 }
@@ -61,6 +87,10 @@ export interface InterviewSessionOut {
   recommendations?: RecommendationItem[];
   started_at: string;
   ended_at?: string | null;
+  expires_at?: string | null;
+  remaining_seconds?: number | null;
+  server_time?: string | null;
+  auto_ended?: boolean;
   questions: QuestionOut[];
 }
 
@@ -72,7 +102,11 @@ export interface InterviewSessionListItem {
   duration_minutes: number;
   status: string;
   total_questions: number;
+  answered_count?: number;
   overall_score?: number | null;
+  technical_score?: number | null;
+  communication_score?: number | null;
+  voice_fluency_score?: number | null;
   started_at: string;
   ended_at?: string | null;
 }
@@ -81,6 +115,17 @@ export interface InterviewHistoryResponse {
   total_interviews: number;
   completed_interviews: number;
   average_score: number;
+  average_technical_score?: number | null;
+  average_communication_score?: number | null;
+  average_voice_fluency_score?: number | null;
+  score_trend?: Array<{
+    session_id: string;
+    label: string;
+    overall_score: number;
+    technical_score?: number | null;
+    communication_score?: number | null;
+    voice_fluency_score?: number | null;
+  }>;
   sessions: InterviewSessionListItem[];
 }
 
@@ -98,7 +143,22 @@ export interface InterviewResultsResponse {
   recommendations: RecommendationItem[];
   started_at: string;
   ended_at?: string | null;
+  duration_seconds_used?: number | null;
   total_questions: number;
+  answered_count?: number;
+  auto_ended?: boolean;
+  voice_summary?: {
+    voice_answer_count: number;
+    avg_speaking_rate_wpm: number;
+    total_filler_count: number;
+    avg_filler_rate_per_min: number;
+    total_pause_count: number;
+    total_long_pause_count: number;
+    total_pause_seconds: number;
+    avg_pause_seconds: number;
+    voice_fluency_score?: number | null;
+    avg_stt_confidence?: number | null;
+  } | null;
   evaluation_source?: "ollama" | "offline_fallback" | "hybrid" | string | null;
   questions: QuestionOut[];
   answers: AnswerOut[];
@@ -107,12 +167,6 @@ export interface InterviewResultsResponse {
 export interface AudioUploadResponse {
   transcript: string;
   duration_seconds: number;
-  delivery_metrics: {
-    words_count: number;
-    speaking_rate_wpm: number;
-    pacing_verdict: string;
-    filler_words: string[];
-    filler_count: number;
-    duration_seconds: number;
-  };
+  delivery_metrics: DeliveryMetrics;
+  audio_file_path?: string | null;
 }

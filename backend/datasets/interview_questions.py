@@ -351,4 +351,258 @@ INTERVIEW_QUESTION_DATASET: List[Dict[str, Any]] = [
             "completeness_weight": 0.25,
         },
     },
+
+    # ==========================================
+    # FRONTEND DEVELOPER (Technical)
+    # ==========================================
+    {
+        "id": "fe-tech-01",
+        "role": "Frontend Developer",
+        "category": "technical",
+        "difficulty": "Beginner",
+        "topic": "JavaScript & Browser DOM",
+        "question": "What is event bubbling and event delegation in JavaScript, and why is event delegation useful for dynamic lists?",
+        "expected_key_points": [
+            "Events propagate from target element up through ancestor elements",
+            "Event delegation attaches a single listener on a parent container",
+            "Reduces memory usage and handles dynamically added child elements",
+        ],
+        "reference_answer": "Event bubbling means an event triggered on a nested element propagates upward through its parent elements in the DOM tree. Event delegation leverages bubbling by attaching a single listener to a common ancestor instead of every child, lowering memory overhead and automatically handling dynamically inserted elements.",
+        "rubric": {
+            "relevance_weight": 0.25,
+            "technical_weight": 0.35,
+            "clarity_weight": 0.20,
+            "completeness_weight": 0.20,
+        },
+    },
+    {
+        "id": "fe-tech-02",
+        "role": "Frontend Developer",
+        "category": "technical",
+        "difficulty": "Intermediate",
+        "topic": "React & Rendering",
+        "question": "How does React decide when to re-render a component, and when would you use useMemo, useCallback, or React.memo?",
+        "expected_key_points": [
+            "State changes, prop updates, or parent re-renders trigger component re-renders",
+            "React.memo skips re-renders when shallow-compared props are unchanged",
+            "useMemo caches expensive computations; useCallback stabilizes function references",
+            "Avoid premature optimization because memoization adds comparison overhead",
+        ],
+        "reference_answer": "React re-renders a component when its state changes, its context updates, or its parent re-renders. React.memo prevents re-renders if props remain shallowly equal, useMemo caches expensive derived calculations, and useCallback preserves function identity for memoized children or effect dependencies. They should only be applied after profiling reveals real render bottlenecks.",
+        "rubric": {
+            "relevance_weight": 0.25,
+            "technical_weight": 0.35,
+            "clarity_weight": 0.20,
+            "completeness_weight": 0.20,
+        },
+    },
+    {
+        "id": "fe-tech-03",
+        "role": "Frontend Developer",
+        "category": "technical",
+        "difficulty": "Advanced",
+        "topic": "Web Performance & Architecture",
+        "question": "How would you diagnose and optimize Core Web Vitals (LCP, CLS, INP) for a content-heavy Next.js application?",
+        "expected_key_points": [
+            "LCP optimization: SSR/SSG, image priority/sizing, CDN caching, critical CSS",
+            "CLS prevention: explicit image/media dimensions and avoiding late layout shifts",
+            "INP reduction: code splitting, minimizing main-thread blocking JS, deferring non-critical work",
+        ],
+        "reference_answer": "Improve LCP by preloading hero images, streaming or statically generating pages, and eliminating render-blocking scripts. Fix CLS by reserving explicit width/height or aspect ratios for images, ads, and async slots. Reduce INP by splitting bundles, deferring heavy work off the main thread, memoizing expensive updates, and reducing hydration cost with Server Components.",
+        "rubric": {
+            "relevance_weight": 0.25,
+            "technical_weight": 0.35,
+            "clarity_weight": 0.20,
+            "completeness_weight": 0.20,
+        },
+    },
+
+    # ==========================================
+    # FULL STACK DEVELOPER (Technical)
+    # ==========================================
+    {
+        "id": "fs-tech-01",
+        "role": "Full Stack Developer",
+        "category": "technical",
+        "difficulty": "Beginner",
+        "topic": "REST APIs & HTTP",
+        "question": "What is the difference between HTTP methods GET, POST, PUT, PATCH, and DELETE, and what does idempotency mean in REST API design?",
+        "expected_key_points": [
+            "GET reads, POST creates, PUT replaces, PATCH partially updates, DELETE removes",
+            "Idempotency: repeating the same request produces the same server state",
+            "GET, PUT, and DELETE are idempotent; POST is typically not idempotent",
+        ],
+        "reference_answer": "GET retrieves resources safely, POST creates new resources, PUT replaces an existing resource, PATCH applies partial modifications, and DELETE removes a resource. Idempotency means calling the same request multiple times leaves the system in the same state as calling it once—critical for safe retries over unreliable networks.",
+        "rubric": {
+            "relevance_weight": 0.25,
+            "technical_weight": 0.35,
+            "clarity_weight": 0.20,
+            "completeness_weight": 0.20,
+        },
+    },
+    {
+        "id": "fs-tech-02",
+        "role": "Full Stack Developer",
+        "category": "technical",
+        "difficulty": "Intermediate",
+        "topic": "Authentication & Security",
+        "question": "Compare cookie-based sessions with JWT authentication for a full-stack web app, including CSRF and XSS security trade-offs.",
+        "expected_key_points": [
+            "HttpOnly Secure SameSite cookies protect tokens from XSS JavaScript access",
+            "CSRF risk with cookies mitigated by SameSite and anti-CSRF tokens",
+            "Server-side sessions support instant revocation; stateless JWTs require short TTL or blocklists",
+        ],
+        "reference_answer": "Storing credentials or tokens in HttpOnly, Secure, SameSite cookies protects against XSS token theft, though CSRF must be mitigated via SameSite policies or CSRF tokens. Server-side sessions enable immediate revocation at the cost of state storage, while stateless JWTs scale easily horizontally but require short expiration windows and refresh rotation to limit stolen-token exposure.",
+        "rubric": {
+            "relevance_weight": 0.25,
+            "technical_weight": 0.35,
+            "clarity_weight": 0.20,
+            "completeness_weight": 0.20,
+        },
+    },
+    {
+        "id": "fs-tech-03",
+        "role": "Full Stack Developer",
+        "category": "technical",
+        "difficulty": "Advanced",
+        "topic": "Distributed Systems & Reliability",
+        "question": "How would you design reliable background job processing (e.g., email notifications or PDF report generation) so retries never duplicate user-visible side effects?",
+        "expected_key_points": [
+            "Decouple slow work using a durable message queue or outbox pattern",
+            "Enforce idempotency keys and atomic DB state transitions",
+            "Exponential backoff retries, dead-letter queue, and observability/alerting",
+        ],
+        "reference_answer": "Persist the job intent atomically with the business transaction using the transactional outbox pattern, then dispatch to workers via a durable queue. Workers should enforce idempotency keys so duplicate deliveries are harmless, retry transient failures with exponential backoff and jitter, and route poison messages to a dead-letter queue with alerting.",
+        "rubric": {
+            "relevance_weight": 0.25,
+            "technical_weight": 0.35,
+            "clarity_weight": 0.20,
+            "completeness_weight": 0.20,
+        },
+    },
+
+    # ==========================================
+    # ADDITIONAL ADVANCED ROLE QUESTIONS
+    # ==========================================
+    {
+        "id": "py-tech-04",
+        "role": "Python Developer",
+        "category": "technical",
+        "difficulty": "Advanced",
+        "topic": "AsyncIO & FastAPI Scalability",
+        "question": "In an async FastAPI service, what happens if a CPU-bound or synchronous blocking call runs inside an async def endpoint, and how do you architect around it?",
+        "expected_key_points": [
+            "Blocking the event loop stalls all concurrent requests on that worker",
+            "Offload blocking I/O to threadpool or def endpoint; CPU-bound work to process pool or task queue",
+            "Use async DB drivers, connection pool limits, and timeouts",
+        ],
+        "reference_answer": "Running blocking I/O or heavy CPU code directly inside an async def route blocks the single-threaded event loop, spiking latency for every concurrent client on that worker. Fix it by using true async drivers for I/O, running legacy blocking calls in a worker threadpool (e.g. run_in_executor or sync def), and offloading CPU-intensive jobs to a process pool or background worker queue.",
+        "rubric": {
+            "relevance_weight": 0.25,
+            "technical_weight": 0.35,
+            "clarity_weight": 0.20,
+            "completeness_weight": 0.20,
+        },
+    },
+    {
+        "id": "java-tech-03",
+        "role": "Java Developer",
+        "category": "technical",
+        "difficulty": "Advanced",
+        "topic": "JVM Concurrency",
+        "question": "Explain the Java Memory Model's happens-before guarantee and the difference between volatile and synchronized for thread safety.",
+        "expected_key_points": [
+            "Happens-before ensures memory visibility and prevents unsafe instruction reordering",
+            "volatile guarantees visibility and ordering but not atomicity for compound operations",
+            "synchronized provides mutual exclusion (atomicity) plus visibility",
+        ],
+        "reference_answer": "The happens-before relation defines when writes by one thread are guaranteed visible to reads by another thread, constraining compiler and CPU reordering. volatile ensures cross-thread visibility and ordering for single reads/writes, but compound operations like count++ are still non-atomic. synchronized enforces mutual exclusion around critical sections, providing both atomicity and happens-before visibility.",
+        "rubric": {
+            "relevance_weight": 0.25,
+            "technical_weight": 0.35,
+            "clarity_weight": 0.20,
+            "completeness_weight": 0.20,
+        },
+    },
+    {
+        "id": "aiml-tech-03",
+        "role": "AI/ML Engineer",
+        "category": "technical",
+        "difficulty": "Advanced",
+        "topic": "LLM Systems & RAG",
+        "question": "How would you evaluate and reduce hallucinations in a Retrieval-Augmented Generation (RAG) system running a small local model?",
+        "expected_key_points": [
+            "Separate retrieval metrics (recall@k, MRR) from generation faithfulness",
+            "Hybrid retrieval (BM25 + dense embeddings), chunk tuning, and reranking",
+            "Grounding prompts, strict JSON/citation constraints, and refusal thresholds",
+        ],
+        "reference_answer": "Diagnose retrieval and generation independently: measure recall@k and reranking precision before blaming the generator. Improve faithfulness using hybrid lexical + semantic search, well-sized overlapping chunks, grounded context delimiters, explicit abstention instructions when evidence is weak, and automated evaluation checking claims against retrieved sources.",
+        "rubric": {
+            "relevance_weight": 0.25,
+            "technical_weight": 0.35,
+            "clarity_weight": 0.20,
+            "completeness_weight": 0.20,
+        },
+    },
+
+    # ==========================================
+    # ADDITIONAL BEHAVIORAL & HR QUESTIONS
+    # ==========================================
+    {
+        "id": "hr-behav-04",
+        "role": "General",
+        "category": "behavioral",
+        "difficulty": "Intermediate",
+        "topic": "Prioritization & Deadlines",
+        "question": "Tell me about a time you had multiple urgent tasks with competing deadlines. How did you prioritize and communicate trade-offs?",
+        "expected_key_points": [
+            "Evaluated tasks by impact, urgency, and dependencies",
+            "Proactively communicated scope or timeline trade-offs to stakeholders",
+            "Delivered highest-priority outcome with clear follow-up plan",
+        ],
+        "reference_answer": "Explain the competing commitments, how you ranked them by user impact and dependency risk, how you aligned early with stakeholders or teammates on what would be deferred, and the measurable result of shipping the critical path on time.",
+        "rubric": {
+            "relevance_weight": 0.35,
+            "completeness_weight": 0.35,
+            "clarity_weight": 0.30,
+        },
+    },
+    {
+        "id": "hr-behav-05",
+        "role": "General",
+        "category": "behavioral",
+        "difficulty": "Advanced",
+        "topic": "Ownership & Influence",
+        "question": "Describe a situation where you identified an architectural or process bottleneck nobody asked you to fix. How did you build alignment and drive the solution?",
+        "expected_key_points": [
+            "Proactive discovery backed by evidence or metrics",
+            "Influenced peers without relying on formal authority",
+            "Incremental rollout and measured before/after impact",
+        ],
+        "reference_answer": "Describe the bottleneck and quantitative symptom you spotted, how you documented a lightweight proposal and addressed teammate concerns, how you shipped the improvement safely in increments, and the concrete metric improvement achieved.",
+        "rubric": {
+            "relevance_weight": 0.35,
+            "completeness_weight": 0.35,
+            "clarity_weight": 0.30,
+        },
+    },
+    {
+        "id": "hr-behav-06",
+        "role": "General",
+        "category": "hr",
+        "difficulty": "Intermediate",
+        "topic": "Feedback & Adaptability",
+        "question": "Share an example of constructive criticism you received on your code or communication. How did you respond and change your habits afterward?",
+        "expected_key_points": [
+            "Openness to feedback without defensiveness",
+            "Specific concrete action taken to address the gap",
+            "Lasting improvement visible in later work",
+        ],
+        "reference_answer": "Pick a real piece of actionable feedback (e.g. overly complex functions, weak documentation, or jumping into solutions before clarifying requirements), show how you accepted it objectively, applied a concrete habit change, and saw better outcomes in subsequent reviews.",
+        "rubric": {
+            "relevance_weight": 0.35,
+            "completeness_weight": 0.35,
+            "clarity_weight": 0.30,
+        },
+    },
 ]

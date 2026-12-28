@@ -13,8 +13,9 @@ Endpoints:
 
 import os
 import uuid
-from datetime import datetime, timezone
-from typing import List, Optional
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from typing import List, Optional, Dict, Any
 
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -38,16 +39,119 @@ from app.modules.interview.schemas import (
     AnswerOut,
     AudioUploadResponse,
 )
-from app.modules.interview.services.question_service import generate_interview_questions
+from app.modules.interview.services.question_service import (
+    generate_interview_questions,
+    generate_adaptive_followup,
+    should_generate_followup,
+    determine_adaptive_difficulty,
+    select_question_for_difficulty,
+)
 from app.modules.interview.services.resume_context import extract_candidate_resume_context
 from app.modules.interview.services.evaluation_service import (
     evaluate_single_answer,
     aggregate_session_feedback,
 )
-from app.modules.interview.services.voice_service import analyze_speech_delivery
+from app.modules.interview.services.voice_service import (
+    analyze_speech_delivery,
+    parse_pause_stats,
+    summarize_session_voice_metrics,
+)
 from app.modules.interview.services.audio_validation import validate_and_prepare_audio_upload
 
 router = APIRouter(prefix="/interviews", tags=["AI Mock Interview"])
+
+_FINAL_DRAFT_GRACE_SECONDS = 45
+
+
+def _ensure_utc(dt: Optional[datetime]) -> Optional[datetime]:
+    if dt is None:
+        return None
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _is_session_expired(session: InterviewSession, now: Optional[datetime] = None) -> bool:
+    if session.status != "in_progress":
+        return False
+    current = now or datetime.now(timezone.utc)
+    return current >= session.expires_at
+
+
+def _sanitize_stored_audio_ref(raw_ref: Optional[str], session_id: uuid.UUID) -> Optional[str]:
+    """Validate optional audio filename reference to ensure strict session & directory scoping."""
+    if not raw_ref or not raw_ref.strip():
+        return None
+    candidate = raw_ref.strip()
+    if ".." in candidate or "/" in candidate or "\\" in candidate:
+        return None
+    if not candidate.startswith(f"{session_id}_"):
+        return None
+    base_dir = Path(settings.INTERVIEW_AUDIO_DIR).resolve()
+    target = (base_dir / candidate).resolve()
+    if not target.is_relative_to(base_dir) or target.parent != base_dir:
+        return None
+    return candidate
+
+
+async def _finalize_session(
+    db: AsyncSession,
+    session: InterviewSession,
+    *,
+    auto_ended: bool = False,
+) -> InterviewSession:
+    """Complete a session, compute aggregate scores, and reload questions eagerly."""
+    # Ensure answers and their questions are loaded
+    ans_stmt = (
+        select(InterviewAnswer)
+        .where(InterviewAnswer.session_id == session.id)
+        .options(selectinload(InterviewAnswer.question))
+    )
+    ans_res = await db.execute(ans_stmt)
+    answers = list(ans_res.scalars().all())
+
+    q_stmt = (
+        select(InterviewQuestion)
+        .where(InterviewQuestion.session_id == session.id)
+        .order_by(InterviewQuestion.order_index)
+    )
+    q_res = await db.execute(q_stmt)
+    questions = list(q_res.scalars().all())
+
+    now = datetime.now(timezone.utc)
+    session.status = "completed"
+    if session.ended_at is None:
+        if auto_ended and session.expires_at < now:
+            session.ended_at = session.expires_at
+        else:
+            session.ended_at = now
+
+    if auto_ended and questions:
+        rubric = dict(questions[0].evaluation_rubric or {})
+        rubric["session_auto_ended"] = True
+        questions[0].evaluation_rubric = rubric
+
+    feedback = aggregate_session_feedback(
+        session=session,
+        questions=questions,
+        answers=answers,
+    )
+    session.overall_score = feedback["overall_score"]
+    session.technical_score = feedback["technical_score"]
+    session.communication_score = feedback["communication_score"]
+    session.strengths = feedback["strengths"]
+    session.weaknesses = feedback["weaknesses"]
+    session.recommendations = feedback["recommendations"]
+
+    await db.commit()
+
+    reloaded_stmt = (
+        select(InterviewSession)
+        .where(InterviewSession.id == session.id)
+        .options(selectinload(InterviewSession.questions))
+    )
+    reloaded_res = await db.execute(reloaded_stmt)
+    return reloaded_res.scalar_one()
 
 
 @router.post("/sessions", response_model=InterviewSessionOut, status_code=status.HTTP_201_CREATED)
@@ -98,7 +202,18 @@ async def create_interview_session(
     # Determine question count based on duration (1 question per ~3-4 mins, minimum 3, maximum 10)
     total_q = max(3, min(10, data.duration_minutes // 3))
 
-    # 3. Generate tailored questions
+    # Avoid repeating questions from the student's recent past sessions
+    past_q_stmt = (
+        select(InterviewQuestion.question_text)
+        .join(InterviewSession, InterviewQuestion.session_id == InterviewSession.id)
+        .where(InterviewSession.user_id == current_user.id)
+        .order_by(desc(InterviewQuestion.created_at))
+        .limit(40)
+    )
+    past_q_res = await db.execute(past_q_stmt)
+    recent_question_texts = [row[0] for row in past_q_res.all() if row[0]]
+
+    # 3. Generate tailored, non-duplicate questions
     questions_data = await generate_interview_questions(
         role=data.target_role,
         interview_type=data.interview_type.lower(),
@@ -108,6 +223,7 @@ async def create_interview_session(
         resume_projects=resume_projects,
         resume_summary=resume_summary,
         total_questions=total_q,
+        exclude_questions=recent_question_texts,
     )
 
     # 4. Create interview session
@@ -175,6 +291,8 @@ async def get_interview_session(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Interview session not found or unauthorized.",
         )
+    if _is_session_expired(session):
+        session = await _finalize_session(db, session, auto_ended=True)
     return session
 
 
@@ -196,6 +314,13 @@ async def get_current_question(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Interview session not found or unauthorized.",
+        )
+
+    if _is_session_expired(session):
+        await _finalize_session(db, session, auto_ended=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Interview time has expired. Your session has been automatically saved.",
         )
 
     if session.status != "in_progress":
@@ -242,6 +367,21 @@ async def submit_answer(
             detail=f"Cannot submit answer to a session with status '{session.status}'.",
         )
 
+    # Server-authoritative expiry check (allow short grace window only for client auto-save draft)
+    now = datetime.now(timezone.utc)
+    expired = _is_session_expired(session, now)
+    within_draft_grace = (
+        data.is_final_draft
+        and expired
+        and (now - session.expires_at).total_seconds() <= _FINAL_DRAFT_GRACE_SECONDS
+    )
+    if expired and not within_draft_grace:
+        await _finalize_session(db, session, auto_ended=True)
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Interview time has expired. Your session has been automatically saved.",
+        )
+
     # 2. Fetch question
     q_stmt = select(InterviewQuestion).where(
         InterviewQuestion.id == data.question_id,
@@ -270,16 +410,21 @@ async def submit_answer(
         answer_text=data.answer_text,
     )
 
-    # 5. Persist answer with evaluation source metadata
+    # 5. Persist answer with evaluation source & explainable scoring breakdown metadata
     delivery_metrics = dict(data.delivery_metrics or {})
     eval_source = eval_result.get("evaluation_source") or "offline_fallback"
     delivery_metrics["evaluation_source"] = eval_source
+    if eval_result.get("scoring_breakdown"):
+        delivery_metrics["scoring_breakdown"] = eval_result["scoring_breakdown"]
+
+    safe_audio_ref = _sanitize_stored_audio_ref(data.audio_file_path, session.id)
 
     answer = InterviewAnswer(
         session_id=session.id,
         question_id=question.id,
         answer_text=data.answer_text,
         is_voice_response=data.is_voice_response,
+        audio_file_path=safe_audio_ref,
         duration_seconds=data.duration_seconds,
         delivery_metrics=delivery_metrics,
         score=eval_result.get("score"),
@@ -293,12 +438,90 @@ async def submit_answer(
         evaluated_at=datetime.now(timezone.utc),
     )
     db.add(answer)
+    await db.flush()
 
     # Advance current question index
     session.current_question_index += 1
-    if session.current_question_index >= session.total_questions:
-        session.status = "completed"
-        session.ended_at = datetime.now(timezone.utc)
+    if expired or session.current_question_index >= session.total_questions:
+        auto_flag = bool(expired)
+        await _finalize_session(db, session, auto_ended=auto_flag)
+        await db.refresh(answer)
+        return answer
+    else:
+        # Adaptive next-question adjustment: follow-up and/or dynamic difficulty shift
+        remaining_slots = session.total_questions - session.current_question_index
+        next_q = next(
+            (q for q in session.questions if q.order_index == session.current_question_index),
+            None,
+        )
+        if next_q is not None:
+            prior_scores_stmt = select(InterviewAnswer.score).where(
+                InterviewAnswer.session_id == session.id,
+                InterviewAnswer.score.is_not(None),
+            )
+            prior_scores_res = await db.execute(prior_scores_stmt)
+            recent_scores = [float(r[0]) for r in prior_scores_res.all() if r[0] is not None]
+            latest_score = eval_result.get("score")
+
+            if should_generate_followup(
+                score=latest_score,
+                is_already_followup=question.is_follow_up,
+                remaining_unanswered_slots=remaining_slots,
+            ):
+                try:
+                    existing_texts = [q.question_text for q in session.questions]
+                    followup = await generate_adaptive_followup(
+                        role=session.target_role,
+                        interview_type=session.interview_type,
+                        previous_question=question.question_text,
+                        previous_answer=data.answer_text,
+                        previous_category=question.category,
+                        previous_difficulty=question.difficulty,
+                        topic_or_skill=question.topic_or_skill,
+                        previous_score=float(latest_score),
+                        missed_concepts=eval_result.get("concepts_to_revise") or [],
+                        recent_scores=recent_scores,
+                        exclude_questions=existing_texts,
+                        parent_question_id=str(question.id),
+                    )
+                    if followup:
+                        next_q.question_text = followup["question_text"]
+                        next_q.category = followup["category"]
+                        next_q.difficulty = followup["difficulty"]
+                        next_q.topic_or_skill = followup.get("topic_or_skill")
+                        next_q.expected_key_points = followup.get("expected_key_points") or []
+                        next_q.reference_answer = followup.get("reference_answer")
+                        next_q.evaluation_rubric = followup.get("evaluation_rubric") or {}
+                except Exception:
+                    # Adaptive follow-up must never block saving the student's answer
+                    pass
+            elif latest_score is not None:
+                # Replace with a real question matching the adapted difficulty (never relabel mismatched text)
+                new_diff = determine_adaptive_difficulty(
+                    current_difficulty=question.difficulty,
+                    latest_score=float(latest_score),
+                    recent_scores=recent_scores,
+                )
+                if new_diff != next_q.difficulty:
+                    old_diff = next_q.difficulty
+                    existing_texts = [q.question_text for q in session.questions]
+                    replacement = select_question_for_difficulty(
+                        role=session.target_role,
+                        interview_type=session.interview_type,
+                        target_difficulty=new_diff,
+                        exclude_questions=existing_texts,
+                        skills=session.custom_skills,
+                    )
+                    if replacement:
+                        rubric = dict(replacement.get("evaluation_rubric") or {})
+                        rubric["difficulty_shift"] = f"{old_diff} -> {new_diff}"
+                        next_q.question_text = replacement["question_text"]
+                        next_q.category = replacement["category"]
+                        next_q.difficulty = replacement["difficulty"]
+                        next_q.topic_or_skill = replacement.get("topic_or_skill")
+                        next_q.expected_key_points = replacement.get("expected_key_points") or []
+                        next_q.reference_answer = replacement.get("reference_answer")
+                        next_q.evaluation_rubric = rubric
 
     await db.commit()
     await db.refresh(answer)
@@ -311,6 +534,8 @@ async def upload_audio_answer(
     audio_file: UploadFile = File(...),
     duration_seconds: float = Form(default=0.0),
     transcription_text: Optional[str] = Form(default=None),
+    pause_stats_json: Optional[str] = Form(default=None),
+    stt_confidence: Optional[float] = Form(default=None),
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
@@ -348,17 +573,21 @@ async def upload_audio_answer(
 
     # Transcribe text fallback or passed from Web Speech API
     transcript = transcription_text.strip() if transcription_text else "Voice answer recorded."
+    pause_stats = parse_pause_stats(pause_stats_json)
 
-    # Compute delivery metrics
+    # Compute objective delivery metrics (pacing, filler rate, pauses, fluency)
     metrics = analyze_speech_delivery(
         transcript=transcript,
         duration_seconds=duration_seconds,
+        pause_stats=pause_stats,
+        stt_confidence=stt_confidence,
     )
 
     return AudioUploadResponse(
         transcript=transcript,
         duration_seconds=duration_seconds,
         delivery_metrics=metrics,
+        audio_file_path=filepath.name,
     )
 
 
@@ -385,26 +614,8 @@ async def end_interview_session(
             detail="Interview session not found or unauthorized.",
         )
 
-    session.status = "completed"
-    session.ended_at = datetime.now(timezone.utc)
-
-    # Compute aggregate feedback
-    feedback = aggregate_session_feedback(
-        session=session,
-        questions=session.questions,
-        answers=session.answers,
-    )
-
-    session.overall_score = feedback["overall_score"]
-    session.technical_score = feedback["technical_score"]
-    session.communication_score = feedback["communication_score"]
-    session.strengths = feedback["strengths"]
-    session.weaknesses = feedback["weaknesses"]
-    session.recommendations = feedback["recommendations"]
-
-    await db.commit()
-    await db.refresh(session)
-    return session
+    is_expired_now = _is_session_expired(session)
+    return await _finalize_session(db, session, auto_ended=is_expired_now)
 
 
 @router.get("/sessions/{session_id}/results", response_model=InterviewResultsResponse)
@@ -462,6 +673,14 @@ async def get_interview_results(
     else:
         session_eval_source = "hybrid"
 
+    # Compute voice summary and duration used
+    voice_summary = summarize_session_voice_metrics(session.answers)
+    started_utc = _ensure_utc(session.started_at)
+    ended_utc = _ensure_utc(session.ended_at)
+    duration_used: Optional[float] = None
+    if started_utc and ended_utc:
+        duration_used = round(max(0.0, (ended_utc - started_utc).total_seconds()), 1)
+
     # Map answers in order
     return InterviewResultsResponse(
         session_id=session.id,
@@ -477,7 +696,11 @@ async def get_interview_results(
         recommendations=session.recommendations or [],
         started_at=session.started_at,
         ended_at=session.ended_at,
+        duration_seconds_used=duration_used,
         total_questions=session.total_questions,
+        answered_count=len(session.answers),
+        auto_ended=session.auto_ended,
+        voice_summary=voice_summary,
         evaluation_source=session_eval_source,
         questions=session.questions,
         answers=session.answers,
@@ -489,14 +712,29 @@ async def get_interview_history(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    """Retrieve chronological history of the student's mock interviews."""
+    """Retrieve chronological history of the student's mock interviews with performance trends."""
     stmt = (
         select(InterviewSession)
         .where(InterviewSession.user_id == current_user.id)
+        .options(
+            selectinload(InterviewSession.questions),
+            selectinload(InterviewSession.answers).selectinload(InterviewAnswer.question),
+        )
         .order_by(desc(InterviewSession.started_at))
     )
     res = await db.execute(stmt)
-    sessions = res.scalars().all()
+    sessions = list(res.scalars().all())
+
+    # Auto-finalize any expired in-progress sessions so history stays accurate
+    finalized_any = False
+    for s in sessions:
+        if _is_session_expired(s):
+            await _finalize_session(db, s, auto_ended=True)
+            finalized_any = True
+
+    if finalized_any:
+        res = await db.execute(stmt)
+        sessions = list(res.scalars().all())
 
     completed = [s for s in sessions if s.status == "completed" and s.overall_score is not None]
     avg_score = (
@@ -505,9 +743,56 @@ async def get_interview_history(
         else 0.0
     )
 
+    tech_scores = [s.technical_score for s in completed if s.technical_score is not None]
+    comm_scores = [s.communication_score for s in completed if s.communication_score is not None]
+    fluency_scores: List[float] = []
+
+    list_items: List[InterviewSessionListItem] = []
+    for s in sessions:
+        v_summary = summarize_session_voice_metrics(s.answers or [])
+        v_fluency = v_summary.get("voice_fluency_score") if v_summary else None
+        if s.status == "completed" and v_fluency is not None:
+            fluency_scores.append(float(v_fluency))
+
+        list_items.append(
+            InterviewSessionListItem(
+                id=s.id,
+                interview_type=s.interview_type,
+                target_role=s.target_role,
+                experience_level=s.experience_level,
+                duration_minutes=s.duration_minutes,
+                status=s.status,
+                total_questions=s.total_questions,
+                answered_count=len(s.answers or []),
+                overall_score=s.overall_score,
+                technical_score=s.technical_score,
+                communication_score=s.communication_score,
+                voice_fluency_score=v_fluency,
+                started_at=s.started_at,
+                ended_at=s.ended_at,
+            )
+        )
+
+    score_trend: List[Dict[str, Any]] = []
+    for s in reversed(completed[:10]):
+        dt = _ensure_utc(s.started_at)
+        v_summary = summarize_session_voice_metrics(s.answers or [])
+        score_trend.append({
+            "session_id": str(s.id),
+            "label": dt.strftime("%b %d") if dt else "",
+            "overall_score": round(s.overall_score or 0.0, 1),
+            "technical_score": round(s.technical_score, 1) if s.technical_score is not None else None,
+            "communication_score": round(s.communication_score, 1) if s.communication_score is not None else None,
+            "voice_fluency_score": v_summary.get("voice_fluency_score") if v_summary else None,
+        })
+
     return InterviewHistoryResponse(
         total_interviews=len(sessions),
         completed_interviews=len(completed),
         average_score=avg_score,
-        sessions=sessions,
+        average_technical_score=round(sum(tech_scores) / len(tech_scores), 1) if tech_scores else None,
+        average_communication_score=round(sum(comm_scores) / len(comm_scores), 1) if comm_scores else None,
+        average_voice_fluency_score=round(sum(fluency_scores) / len(fluency_scores), 1) if fluency_scores else None,
+        score_trend=score_trend,
+        sessions=list_items,
     )

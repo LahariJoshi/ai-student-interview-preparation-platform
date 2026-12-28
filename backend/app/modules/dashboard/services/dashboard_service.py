@@ -13,6 +13,7 @@ from app.db.models.coding import (
     CodingResult,
 )
 from app.db.models.interview import InterviewSession
+from app.modules.interview.services.voice_service import summarize_session_voice_metrics
 from app.db.models.ats_analysis import ATSAnalysis
 from app.db.models.resume import Resume
 from app.db.models.resume_analysis import ResumeAnalysis
@@ -203,6 +204,7 @@ async def get_dashboard_overview(
     int_stmt = (
         select(InterviewSession)
         .where(InterviewSession.user_id == user_id)
+        .options(selectinload(InterviewSession.answers))
         .order_by(InterviewSession.started_at.desc())
     )
     int_res = await db.execute(int_stmt)
@@ -216,6 +218,31 @@ async def get_dashboard_overview(
     interview_avg_score = (
         round(sum(s.overall_score for s in completed_interviews) / interview_count, 1)
         if interview_count > 0
+        else None
+    )
+
+    tech_values = [
+        s.technical_score for s in completed_interviews if s.technical_score is not None
+    ]
+    interview_technical_avg = (
+        round(sum(tech_values) / len(tech_values), 1) if tech_values else None
+    )
+
+    comm_values = [
+        s.communication_score for s in completed_interviews if s.communication_score is not None
+    ]
+    interview_communication_avg = (
+        round(sum(comm_values) / len(comm_values), 1) if comm_values else None
+    )
+
+    voice_fluency_values: List[float] = []
+    for s in completed_interviews:
+        v_summary = summarize_session_voice_metrics(s.answers or [])
+        if v_summary and v_summary.get("voice_fluency_score") is not None:
+            voice_fluency_values.append(float(v_summary["voice_fluency_score"]))
+    interview_voice_fluency_avg = (
+        round(sum(voice_fluency_values) / len(voice_fluency_values), 1)
+        if voice_fluency_values
         else None
     )
 
@@ -254,6 +281,9 @@ async def get_dashboard_overview(
         coding_accuracy=coding_accuracy,
         interview_count=interview_count,
         interview_avg_score=interview_avg_score,
+        interview_technical_avg=interview_technical_avg,
+        interview_communication_avg=interview_communication_avg,
+        interview_voice_fluency_avg=interview_voice_fluency_avg,
         readiness_score=readiness_score,
     )
 
