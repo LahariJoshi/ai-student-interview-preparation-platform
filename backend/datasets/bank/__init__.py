@@ -1,9 +1,10 @@
 """
-__init__.py - Aggregates the 250 curated Coding Questions for the Interview Platform.
+__init__.py - Aggregates the 500 curated + HF APPS Coding Questions for the Interview Platform.
 
 Automatically:
 - Includes all 222 original questions without altering slugs, order, or deterministic UUIDs.
-- Appends 28 curated underrepresented-topic enhancement questions (total 250).
+- Appends 28 curated underrepresented-topic enhancement questions (subtotal 250).
+- Appends 250 Docker-validated `codeparrot/apps` (MIT) questions (total 500).
 - Normalizes known Java/C++ boolean starter typos (e.g. `return False;` -> `return false;`).
 - Ensures every question has a typed TypeScript starter template.
 - Applies verified additional hidden test cases from `hidden_tests_expansion.py` when present.
@@ -28,6 +29,11 @@ from .math_bit_matrix import QUESTIONS as MATH_BIT_MATRIX_QUESTIONS
 from .enhancements import ENHANCEMENT_QUESTIONS
 
 try:
+    from .hf_apps_questions import HF_APPS_QUESTIONS
+except ImportError:
+    HF_APPS_QUESTIONS = []
+
+try:
     from .hidden_tests_expansion import EXTRA_HIDDEN_TESTS
 except ImportError:
     EXTRA_HIDDEN_TESTS = {}
@@ -47,6 +53,7 @@ ALL_QUESTION_MODULES = [
     GREEDY_QUESTIONS,
     MATH_BIT_MATRIX_QUESTIONS,
     ENHANCEMENT_QUESTIONS,
+    HF_APPS_QUESTIONS,
 ]
 
 

@@ -20,9 +20,15 @@ pytestmark = pytest.mark.asyncio
 def test_bank_integrity_and_enhancements():
     questions = get_all_questions()
     summary = get_bank_summary()
-    assert summary["total_questions"] == 250
-    assert len({q["slug"] for q in questions}) == 250
+    assert summary["total_questions"] == 500
+    assert len({q["slug"] for q in questions}) == 500
     assert "rust" not in ALLOWED_LANGUAGES
+
+    hf_items = [q for q in questions if q.get("source_dataset") == "codeparrot/apps"]
+    assert len(hf_items) == 250
+    for q in hf_items:
+        assert q.get("source_revision") == "21e74ddf8de1a21436da12e3e653065c5213e9d1"
+        assert "solution" not in q and "solutions" not in q, f"Reference solution leaked in {q['slug']}"
 
     for q in questions:
         sc = q["starter_code"]
@@ -45,6 +51,7 @@ def test_bank_integrity_and_enhancements():
     assert tc_counts["Intervals"] >= 8
     assert tc_counts["Bit Manipulation"] >= 10
     assert tc_counts["Sliding Window"] >= 10
+    assert summary["total_test_cases"] >= 2394
 
 
 def test_cpp_runner_wrapper_handles_solution_and_main():
@@ -150,3 +157,17 @@ async def test_server_side_submission_filtering_and_accuracy_metrics(
     assert sc1["coding_metrics"]["memory_kb"] is None
     sc3 = (await async_client.get(f"/api/v1/coding/submissions/{s3.id}/score", cookies=cookies)).json()
     assert sc3["coding_metrics"]["memory_kb"] == 4200.0
+
+
+async def test_seed_500_questions_idempotent(db_session: AsyncSession):
+    from seed_coding_questions import seed_questions_to_session
+
+    s1 = await seed_questions_to_session(db_session)
+    assert s1["total_questions"] == 500
+    assert s1["total_test_cases"] == 2394
+
+    # Re-seeding is strictly idempotent (0 new questions, 0 new test cases)
+    s2 = await seed_questions_to_session(db_session)
+    assert s2["total_questions"] == 500
+    assert s2["inserted_questions"] == 0
+    assert s2["inserted_test_cases"] == 0
