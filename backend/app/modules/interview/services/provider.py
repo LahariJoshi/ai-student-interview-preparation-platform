@@ -260,7 +260,155 @@ def _match_concept_coverage(
 
     return matched, missing
 
-    return matched, missing
+
+def normalize_question_text(text: str) -> str:
+    """Normalize a question string for duplicate detection."""
+    cleaned = re.sub(r"[^\w\s]", " ", (text or "").lower())
+    return re.sub(r"\s+", " ", cleaned).strip()
+
+
+_QUESTION_DUP_STOP_WORDS = {
+    "the", "and", "for", "with", "that", "this", "from", "into", "what", "how",
+    "why", "when", "where", "which", "can", "you", "your", "would", "could",
+    "should", "tell", "explain", "describe", "about", "time", "have", "does",
+    "are", "were", "will", "between", "difference", "differences", "versus",
+}
+
+
+def is_question_duplicate(
+    candidate_text: str,
+    existing_texts: List[str],
+    jaccard_threshold: float = 0.68,
+) -> bool:
+    """Detect exact, normalized, or high-overlap near-duplicate interview questions."""
+    cand_norm = normalize_question_text(candidate_text)
+    if not cand_norm:
+        return True
+    cand_tokens = {
+        t for t in cand_norm.split()
+        if len(t) >= 3 and t not in _QUESTION_DUP_STOP_WORDS
+    }
+
+    for existing in existing_texts:
+        ex_norm = normalize_question_text(existing)
+        if not ex_norm:
+            continue
+        if cand_norm == ex_norm:
+            return True
+        if len(cand_norm) >= 24 and len(ex_norm) >= 24:
+            if cand_norm in ex_norm or ex_norm in cand_norm:
+                return True
+        ex_tokens = {
+            t for t in ex_norm.split()
+            if len(t) >= 3 and t not in _QUESTION_DUP_STOP_WORDS
+        }
+        if cand_tokens and ex_tokens:
+            overlap = len(cand_tokens & ex_tokens)
+            union = len(cand_tokens | ex_tokens)
+            if union > 0 and (overlap / union) >= jaccard_threshold:
+                return True
+    return False
+
+
+def build_scoring_breakdown(
+    *,
+    is_behavioral: bool,
+    relevance_score: float,
+    technical_accuracy_score: Optional[float],
+    completeness_score: float,
+    clarity_score: float,
+    weights: Optional[Dict[str, float]] = None,
+    technical_note: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """Build an explainable per-criterion scoring breakdown matching rubric weights."""
+    def _band(val: float) -> str:
+        if val >= 80.0:
+            return "Strong"
+        if val >= 60.0:
+            return "Developing"
+        return "Needs Improvement"
+
+    if is_behavioral or technical_accuracy_score is None:
+        w_rel = float((weights or {}).get("relevance_weight", 0.35))
+        w_comp = float((weights or {}).get("completeness_weight", 0.35))
+        w_clar = float((weights or {}).get("clarity_weight", 0.30))
+        total_w = w_rel + w_comp + w_clar
+        if total_w <= 0:
+            w_rel, w_comp, w_clar = 0.35, 0.35, 0.30
+        else:
+            w_rel, w_comp, w_clar = w_rel / total_w, w_comp / total_w, w_clar / total_w
+
+        return [
+            {
+                "criterion": "Relevance & Scenario Fit",
+                "score": round(relevance_score, 1),
+                "weight": round(w_rel, 2),
+                "weighted_points": round(relevance_score * w_rel, 1),
+                "band": _band(relevance_score),
+                "explanation": "Evaluates whether the example directly answers the behavioral scenario.",
+            },
+            {
+                "criterion": "Action & Outcome Completeness",
+                "score": round(completeness_score, 1),
+                "weight": round(w_comp, 2),
+                "weighted_points": round(completeness_score * w_comp, 1),
+                "band": _band(completeness_score),
+                "explanation": "Checks context, personal ownership/actions, and measurable outcome (STAR).",
+            },
+            {
+                "criterion": "Narrative Clarity",
+                "score": round(clarity_score, 1),
+                "weight": round(w_clar, 2),
+                "weighted_points": round(clarity_score * w_clar, 1),
+                "band": _band(clarity_score),
+                "explanation": "Measures logical flow, conciseness, and communication clarity.",
+            },
+        ]
+
+    w_rel = float((weights or {}).get("relevance_weight", 0.25))
+    w_tech = float((weights or {}).get("technical_weight", 0.35))
+    w_comp = float((weights or {}).get("completeness_weight", 0.20))
+    w_clar = float((weights or {}).get("clarity_weight", 0.20))
+    total_w = w_rel + w_tech + w_comp + w_clar
+    if total_w <= 0:
+        w_rel, w_tech, w_comp, w_clar = 0.25, 0.35, 0.20, 0.20
+    else:
+        w_rel, w_tech, w_comp, w_clar = w_rel / total_w, w_tech / total_w, w_comp / total_w, w_clar / total_w
+
+    return [
+        {
+            "criterion": "Technical Accuracy",
+            "score": round(technical_accuracy_score, 1),
+            "weight": round(w_tech, 2),
+            "weighted_points": round(technical_accuracy_score * w_tech, 1),
+            "band": _band(technical_accuracy_score),
+            "explanation": technical_note or "Evaluates correctness of technical concepts and absence of contradictions.",
+        },
+        {
+            "criterion": "Relevance",
+            "score": round(relevance_score, 1),
+            "weight": round(w_rel, 2),
+            "weighted_points": round(relevance_score * w_rel, 1),
+            "band": _band(relevance_score),
+            "explanation": "Measures how directly the response addresses the question asked.",
+        },
+        {
+            "criterion": "Completeness & Depth",
+            "score": round(completeness_score, 1),
+            "weight": round(w_comp, 2),
+            "weighted_points": round(completeness_score * w_comp, 1),
+            "band": _band(completeness_score),
+            "explanation": "Tracks coverage of expected key concepts, trade-offs, and edge cases.",
+        },
+        {
+            "criterion": "Clarity & Structure",
+            "score": round(clarity_score, 1),
+            "weight": round(w_clar, 2),
+            "weighted_points": round(clarity_score * w_clar, 1),
+            "band": _band(clarity_score),
+            "explanation": "Evaluates organization, readability, and articulation of reasoning.",
+        },
+    ]
 
 
 class BaseLLMProvider(ABC):
@@ -275,6 +423,7 @@ class BaseLLMProvider(ABC):
         skills: List[str],
         resume_summary: Optional[str] = None,
         count: int = 5,
+        exclude_questions: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Generate tailored interview questions."""
         pass
@@ -287,9 +436,29 @@ class BaseLLMProvider(ABC):
         expected_key_points: List[str],
         reference_answer: Optional[str],
         student_answer: str,
+        difficulty: Optional[str] = None,
+        topic_or_skill: Optional[str] = None,
+        evaluation_rubric: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Evaluate a student's answer according to transparent criteria."""
         pass
+
+    async def generate_followup_question(
+        self,
+        *,
+        role: str,
+        interview_type: str,
+        previous_question: str,
+        previous_answer: str,
+        previous_category: str,
+        topic_or_skill: Optional[str],
+        target_difficulty: str,
+        previous_score: float,
+        missed_concepts: Optional[List[str]] = None,
+        exclude_questions: Optional[List[str]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Generate a single adaptive follow-up question (default returns None)."""
+        return None
 
 
 class OfflineDatasetLLMProvider(BaseLLMProvider):
@@ -306,38 +475,84 @@ class OfflineDatasetLLMProvider(BaseLLMProvider):
         skills: List[str],
         resume_summary: Optional[str] = None,
         count: int = 5,
+        exclude_questions: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         # Imported lazily to avoid circular dependencies
         from datasets.interview_questions import INTERVIEW_QUESTION_DATASET
 
-        role_lower = role.lower()
-        matched: List[Dict[str, Any]] = []
+        role_lower = (role or "").lower()
+        type_lower = (interview_type or "mixed").lower()
+        level_lower = (experience_level or "Beginner").lower()
+        excluded = list(exclude_questions or [])
+        skills_lower = [s.lower() for s in (skills or []) if s]
 
-        # 1. Filter by role or general
-        for item in INTERVIEW_QUESTION_DATASET:
-            item_role = item["role"].lower()
-            if item_role in role_lower or role_lower in item_role:
-                matched.append(item)
-
-        # 2. Filter or prioritize by interview type
-        if interview_type == "technical":
-            pool = [q for q in matched if q["category"] in ("technical", "project_based")]
-        elif interview_type in ("hr", "behavioral"):
-            pool = [q for q in INTERVIEW_QUESTION_DATASET if q["category"] in ("hr", "behavioral")]
+        # 1. Strict interview-type filtering first
+        if type_lower == "technical":
+            eligible = [q for q in INTERVIEW_QUESTION_DATASET if q["category"] in ("technical", "project_based")]
+        elif type_lower in ("hr", "behavioral"):
+            eligible = [q for q in INTERVIEW_QUESTION_DATASET if q["category"] in ("hr", "behavioral")]
         else:  # mixed
-            pool = matched + [q for q in INTERVIEW_QUESTION_DATASET if q["category"] in ("hr", "behavioral")]
+            eligible = list(INTERVIEW_QUESTION_DATASET)
 
-        # If pool has fewer than requested, include remaining dataset items
-        if len(pool) < count:
-            remaining = [q for q in INTERVIEW_QUESTION_DATASET if q not in pool]
-            pool.extend(remaining)
+        # 2. Rank eligible items by role match, skill relevance, and difficulty match
+        def _rank_key(item: Dict[str, Any]) -> Tuple[int, int, int, int]:
+            item_role = item["role"].lower()
+            role_exact = 2 if (item_role == role_lower) else (1 if (item_role in role_lower or role_lower in item_role or item_role == "general") else 0)
+            diff_exact = 2 if item["difficulty"].lower() == level_lower else (
+                1 if abs(["beginner", "intermediate", "advanced"].index(item["difficulty"].lower()) - ["beginner", "intermediate", "advanced"].index(level_lower if level_lower in ("beginner", "intermediate", "advanced") else "beginner")) == 1 else 0
+            )
+            haystack = f"{item.get('topic', '')} {item.get('question', '')}".lower()
+            skill_hit = sum(1 for sk in skills_lower if sk in haystack)
+            type_pref = 1 if (type_lower == "mixed" and item["category"] in ("technical", "project_based")) else 0
+            if type_lower in ("hr", "behavioral"):
+                type_pref = 1 if item["category"] == type_lower else 0
+            return (role_exact, skill_hit, diff_exact, type_pref)
 
-        # Truncate to count
-        selected = pool[:count]
+        ranked = sorted(eligible, key=_rank_key, reverse=True)
 
-        # Enhance with custom skills if provided
+        # For mixed interviews, interleave behavioral/hr questions so pool stays balanced
+        if type_lower == "mixed" and count >= 3:
+            tech_ranked = [q for q in ranked if q["category"] in ("technical", "project_based")]
+            beh_ranked = [q for q in ranked if q["category"] in ("behavioral", "hr")]
+            interleaved: List[Dict[str, Any]] = []
+            t_idx = b_idx = 0
+            while len(interleaved) < len(ranked):
+                if t_idx < len(tech_ranked):
+                    interleaved.append(tech_ranked[t_idx])
+                    t_idx += 1
+                if t_idx < len(tech_ranked):
+                    interleaved.append(tech_ranked[t_idx])
+                    t_idx += 1
+                if b_idx < len(beh_ranked):
+                    interleaved.append(beh_ranked[b_idx])
+                    b_idx += 1
+                if t_idx >= len(tech_ranked) and b_idx >= len(beh_ranked):
+                    break
+            ranked = interleaved
+
+        # 3. Pick non-duplicate questions
+        selected: List[Dict[str, Any]] = []
+        seen_texts: List[str] = list(excluded)
+
+        for q in ranked:
+            if len(selected) >= count:
+                break
+            if not is_question_duplicate(q["question"], seen_texts):
+                selected.append(q)
+                seen_texts.append(q["question"])
+
+        # Fallback only among type-compatible items (ignore history exclusion only if pool exhausted)
+        if len(selected) < count:
+            in_session_texts = [q["question"] for q in selected]
+            for q in ranked:
+                if len(selected) >= count:
+                    break
+                if not is_question_duplicate(q["question"], in_session_texts):
+                    selected.append(q)
+                    in_session_texts.append(q["question"])
+
         results = []
-        for i, q in enumerate(selected):
+        for q in selected[:count]:
             results.append({
                 "question_text": q["question"],
                 "category": q["category"],
@@ -350,6 +565,109 @@ class OfflineDatasetLLMProvider(BaseLLMProvider):
 
         return results
 
+    async def generate_followup_question(
+        self,
+        *,
+        role: str,
+        interview_type: str,
+        previous_question: str,
+        previous_answer: str,
+        previous_category: str,
+        topic_or_skill: Optional[str],
+        target_difficulty: str,
+        previous_score: float,
+        missed_concepts: Optional[List[str]] = None,
+        exclude_questions: Optional[List[str]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Deterministic adaptive follow-up question tailored to score, difficulty, and missed concepts."""
+        topic = (topic_or_skill or role or "this topic").strip()
+        is_behavioral = previous_category.lower() in ("behavioral", "hr")
+        focus = (missed_concepts[0].strip() if missed_concepts else "").rstrip(".")
+        existing = list(exclude_questions or []) + [previous_question]
+
+        if is_behavioral:
+            if previous_score >= 80.0:
+                question_text = (
+                    f"Building on your {topic} example, what measurable metric or retrospective change would you put in place "
+                    "if the same situation occurred at a larger team scale?"
+                )
+                reason = f"Strong behavioral response ({previous_score:.0f}/100) — probing leadership scale and measurable impact."
+                key_points = ["Quantifiable success metric", "Process improvement adopted", "Cross-team communication trade-off"]
+            elif previous_score >= 55.0:
+                target_point = focus or "personal ownership and measurable outcome"
+                question_text = (
+                    f"In that {topic} scenario, could you clarify specifically what action YOU took and how you addressed {target_point}?"
+                )
+                reason = f"Partial response ({previous_score:.0f}/100) — probing missed STAR element: {target_point}."
+                key_points = ["Specific individual action", "Decision rationale", "Concrete outcome or lesson"]
+            else:
+                question_text = (
+                    f"Let's step back on {topic}: briefly describe the situation, the single most important decision you made, and what you learned."
+                )
+                reason = f"Foundational follow-up ({previous_score:.0f}/100) — simplifying into core Situation-Action-Learning steps."
+                key_points = ["Clear context", "Individual action taken", "Key takeaway"]
+            rubric = {
+                "relevance_weight": 0.35,
+                "completeness_weight": 0.35,
+                "clarity_weight": 0.30,
+            }
+            ref_answer = "Provide a concise, grounded personal example clarifying context, the specific action you owned, and the resulting impact or lesson."
+        else:
+            if previous_score >= 80.0:
+                question_text = (
+                    f"Since you covered the core concepts of {topic} well, what production edge cases, performance bottlenecks, "
+                    "or failure modes would concern you most at scale, and how would you mitigate them?"
+                )
+                reason = f"Strong technical answer ({previous_score:.0f}/100) — escalating difficulty to {target_difficulty} trade-offs."
+                key_points = ["Scalability or latency bottleneck", "Specific failure mode or edge case", "Concrete mitigation strategy and trade-off"]
+                ref_answer = f"Discuss realistic bottlenecks in {topic}, explain how failure modes manifest under load or invalid input, and justify concrete mitigations such as caching, backpressure, retries, or monitoring."
+            elif previous_score >= 55.0 and focus:
+                question_text = (
+                    f"You covered part of {topic}, but let's dig deeper into one gap: how does '{focus}' work in practice, "
+                    "and why does it matter in real-world engineering?"
+                )
+                reason = f"Partial answer ({previous_score:.0f}/100) — targeting missed concept '{focus}'."
+                key_points = [f"Core definition of {focus}", "Practical example or mechanism", "Engineering trade-off or impact"]
+                ref_answer = f"Explain '{focus}' accurately with a brief real-world scenario showing how it improves correctness, maintainability, or performance in {topic}."
+            elif previous_score >= 55.0:
+                question_text = (
+                    f"Following up on {topic}, can you walk through a concrete example showing the main trade-off between two approaches you considered?"
+                )
+                reason = f"Partial answer ({previous_score:.0f}/100) — probing practical trade-off depth."
+                key_points = ["Two concrete alternatives", "Trade-off criterion (time/space/complexity)", "Justification for chosen approach"]
+                ref_answer = f"Compare two realistic approaches in {topic} across complexity, reliability, and maintainability, then justify which fits the scenario best."
+            else:
+                question_text = (
+                    f"Let's focus on the fundamentals of {topic}: in simple terms, what problem does it solve and what is one basic example of using it?"
+                )
+                reason = f"Stepping down to {target_difficulty} fundamentals ({previous_score:.0f}/100) to reinforce core understanding."
+                key_points = [f"Core purpose of {topic}", "One concrete basic example", "Key constraint or caveat"]
+                ref_answer = f"State clearly why {topic} exists, the problem it solves, and give one simple, accurate usage example."
+            rubric = {
+                "relevance_weight": 0.25,
+                "technical_weight": 0.35,
+                "clarity_weight": 0.20,
+                "completeness_weight": 0.20,
+            }
+
+        if is_question_duplicate(question_text, existing):
+            return None
+
+        return {
+            "question_text": question_text,
+            "category": previous_category,
+            "difficulty": target_difficulty,
+            "topic_or_skill": topic,
+            "expected_key_points": key_points,
+            "reference_answer": ref_answer,
+            "evaluation_rubric": {
+                **rubric,
+                "is_follow_up": True,
+                "adaptive_reason": reason,
+            },
+            "adaptive_reason": reason,
+        }
+
     async def evaluate_answer(
         self,
         question: str,
@@ -357,6 +675,9 @@ class OfflineDatasetLLMProvider(BaseLLMProvider):
         expected_key_points: List[str],
         reference_answer: Optional[str],
         student_answer: str,
+        difficulty: Optional[str] = None,
+        topic_or_skill: Optional[str] = None,
+        evaluation_rubric: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Grounded, transparent heuristic evaluation for technical and behavioral answers.
 
@@ -495,13 +816,21 @@ class OfflineDatasetLLMProvider(BaseLLMProvider):
                 )
 
         # 8. Actionable feedback & tips
+        raw_topic = (topic_or_skill or "").strip()
+        topic_label = (
+            raw_topic
+            if raw_topic and raw_topic.lower() not in ("technical", "behavioral", "hr", "general", "project_based")
+            else "the requested topic"
+        )
+        key_preview = ", ".join((missing_points or expected_key_points)[:2])
+
         tips = []
         if has_contradictions:
             for c in contradictions:
                 tips.append(f"Factual Correction: {c}")
         elif not is_behavioral and is_off_topic:
-            tips.append("Make sure to directly address the specific data structures, algorithms, or mechanics requested.")
-            tips.append(f"Focus on core points: {', '.join(missing_points[:2]) if missing_points else 'the question subject'}.")
+            tips.append(f"Make sure to directly address the core concepts of {topic_label}.")
+            tips.append(f"Focus on core points: {key_preview if key_preview else topic_label}.")
         elif missing_points:
             tips.append(f"Make sure to address key aspects such as: {', '.join(missing_points[:2])}.")
         if word_count < 35 and not (not is_behavioral and is_off_topic):
@@ -518,9 +847,14 @@ class OfflineDatasetLLMProvider(BaseLLMProvider):
             )
             revise_concepts = [c.split(":")[0] for c in contradictions] + (missing_points if missing_points else expected_key_points[:1])
         elif not is_behavioral and is_off_topic:
+            detail_tail = (
+                f"Focus on covering key concepts such as: {key_preview}."
+                if key_preview
+                else "Please address the specific mechanism or concept asked in the prompt."
+            )
             detailed_fb = (
-                f"The response did not address the required technical concepts (covered 0 of {len(expected_key_points)} key points). "
-                "The explanation shifted into an unrelated domain rather than explaining the expected data structure architecture."
+                f"The response did not address the required concepts for {topic_label} "
+                f"(covered 0 of {len(expected_key_points)} key points). {detail_tail}"
             )
             revise_concepts = missing_points[:2] if missing_points else expected_key_points[:2]
         else:
@@ -529,6 +863,19 @@ class OfflineDatasetLLMProvider(BaseLLMProvider):
                 + ("Strong foundation shown." if overall_score >= 70 else "Good attempt; deepening your explanation with key trade-offs will improve your score.")
             )
             revise_concepts = missing_points if missing_points else expected_key_points[:1]
+
+        scoring_breakdown = build_scoring_breakdown(
+            is_behavioral=is_behavioral,
+            relevance_score=relevance_score,
+            technical_accuracy_score=technical_score,
+            completeness_score=completeness_score,
+            clarity_score=clarity_score,
+            weights=evaluation_rubric,
+            technical_note=(
+                f"Detected {len(contradictions)} factual contradiction(s)." if has_contradictions
+                else ("Off-topic response with 0 matched concepts." if (not is_behavioral and is_off_topic) else None)
+            ),
+        )
 
         return {
             "score": overall_score,
@@ -539,6 +886,7 @@ class OfflineDatasetLLMProvider(BaseLLMProvider):
             "detailed_feedback": detailed_fb,
             "improvement_tips": tips[:3],
             "concepts_to_revise": revise_concepts[:2],
+            "scoring_breakdown": scoring_breakdown,
             "evaluation_source": "offline_fallback",
         }
 

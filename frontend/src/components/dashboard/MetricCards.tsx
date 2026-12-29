@@ -11,6 +11,9 @@ export interface MetricData {
   codingAccuracy: number;
   interviewCount: number;
   interviewAvgScore: number | null;
+  interviewTechnicalAvg?: number | null;
+  interviewCommunicationAvg?: number | null;
+  interviewVoiceFluencyAvg?: number | null;
   readinessScore: number;
 }
 
@@ -129,11 +132,21 @@ export default function MetricCards({ data, isLoading }: MetricCardsProps) {
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-[11px] text-[#8993A0]">
-          <span>
-            Avg: {data.interviewAvgScore !== null ? `${Math.round(data.interviewAvgScore)}%` : "0%"}
+        <div className="flex items-center justify-between gap-2 text-[11px] text-[#8993A0]">
+          <span className="truncate">
+            Avg: {data.interviewAvgScore !== null ? `${Math.round(data.interviewAvgScore)}%` : "N/A"}
           </span>
-          <span className="text-[#123E63] font-semibold">AI Speech & Rubric</span>
+          {data.interviewVoiceFluencyAvg !== null && data.interviewVoiceFluencyAvg !== undefined ? (
+            <span className="text-[#123E63] font-semibold shrink-0">
+              Voice: {Math.round(data.interviewVoiceFluencyAvg)}%
+            </span>
+          ) : data.interviewCommunicationAvg !== null && data.interviewCommunicationAvg !== undefined ? (
+            <span className="text-[#123E63] font-semibold shrink-0">
+              Comm: {Math.round(data.interviewCommunicationAvg)}%
+            </span>
+          ) : (
+            <span className="text-[#123E63] font-semibold shrink-0">AI Speech & Rubric</span>
+          )}
         </div>
       </div>
 

@@ -1,5 +1,5 @@
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from typing import TYPE_CHECKING, Optional, List, Dict, Any
 
 from sqlalchemy import String, DateTime, UUID, ForeignKey, Text, Boolean, Integer, Float, JSON
@@ -156,6 +156,42 @@ class InterviewSession(Base):
         cascade="all, delete-orphan",
     )
 
+    @property
+    def expires_at(self) -> datetime:
+        """Server-authoritative session expiration timestamp (UTC)."""
+        started = self.started_at
+        if started.tzinfo is None:
+            started = started.replace(tzinfo=timezone.utc)
+        else:
+            started = started.astimezone(timezone.utc)
+        return started + timedelta(minutes=int(self.duration_minutes or 15))
+
+    @property
+    def remaining_seconds(self) -> int:
+        """Remaining time in seconds computed strictly from server UTC clock."""
+        if self.status != "in_progress":
+            return 0
+        now = datetime.now(timezone.utc)
+        return max(0, int((self.expires_at - now).total_seconds()))
+
+    @property
+    def server_time(self) -> datetime:
+        """Current server UTC timestamp for client clock-skew synchronization."""
+        return datetime.now(timezone.utc)
+
+    @property
+    def auto_ended(self) -> bool:
+        """Whether the session was automatically finalized when time expired."""
+        for q in (self.__dict__.get("questions") or []):
+            rubric = getattr(q, "evaluation_rubric", None)
+            if isinstance(rubric, dict) and rubric.get("session_auto_ended"):
+                return True
+        if isinstance(self.recommendations, list):
+            for rec in self.recommendations:
+                if isinstance(rec, dict) and rec.get("auto_ended"):
+                    return True
+        return False
+
 
 class InterviewQuestion(Base):
     __tablename__ = "interview_questions"
@@ -232,6 +268,20 @@ class InterviewQuestion(Base):
         uselist=False,
         cascade="all, delete-orphan",
     )
+
+    @property
+    def is_follow_up(self) -> bool:
+        """Whether this question was adaptively generated as a follow-up."""
+        if self.evaluation_rubric and isinstance(self.evaluation_rubric, dict):
+            return bool(self.evaluation_rubric.get("is_follow_up", False))
+        return False
+
+    @property
+    def adaptive_reason(self) -> Optional[str]:
+        """Explanation for why an adaptive follow-up or difficulty shift was chosen."""
+        if self.evaluation_rubric and isinstance(self.evaluation_rubric, dict):
+            return self.evaluation_rubric.get("adaptive_reason")
+        return None
 
 
 class InterviewAnswer(Base):
@@ -347,4 +397,13 @@ class InterviewAnswer(Base):
         """Source that evaluated the answer ('ollama' or 'offline_fallback')."""
         if self.delivery_metrics and isinstance(self.delivery_metrics, dict):
             return self.delivery_metrics.get("evaluation_source")
+        return None
+
+    @property
+    def scoring_breakdown(self) -> Optional[List[Dict[str, Any]]]:
+        """Explainable per-criterion rubric breakdown stored inside delivery_metrics."""
+        if self.delivery_metrics and isinstance(self.delivery_metrics, dict):
+            breakdown = self.delivery_metrics.get("scoring_breakdown")
+            if isinstance(breakdown, list):
+                return breakdown
         return None

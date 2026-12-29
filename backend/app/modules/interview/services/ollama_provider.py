@@ -7,6 +7,7 @@ Guarantees graceful, non-crashing fallback to OfflineDatasetLLMProvider whenever
 Ollama is offline, unresponsive, times out, or returns invalid payload structures.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -19,15 +20,38 @@ from pydantic import BaseModel, Field, ValidationError
 from app.core.config import settings
 from app.modules.interview.services.prompts import (
     BEHAVIORAL_EVALUATION_SYSTEM_PROMPT,
+    FOLLOWUP_QUESTION_SYSTEM_PROMPT,
     QUESTION_GENERATION_SYSTEM_PROMPT,
     TECHNICAL_EVALUATION_SYSTEM_PROMPT,
     build_behavioral_evaluation_user_prompt,
+    build_followup_question_user_prompt,
     build_question_generation_user_prompt,
     build_technical_evaluation_user_prompt,
 )
-from app.modules.interview.services.provider import BaseLLMProvider, OfflineDatasetLLMProvider
+from app.modules.interview.services.provider import (
+    BaseLLMProvider,
+    OfflineDatasetLLMProvider,
+    build_scoring_breakdown,
+    is_question_duplicate,
+)
 
 logger = logging.getLogger(__name__)
+
+_shared_clients: Dict[int, httpx.AsyncClient] = {}
+
+
+def _get_shared_ollama_client(timeout_seconds: float) -> httpx.AsyncClient:
+    """Return a reusable AsyncClient bound to the current event loop."""
+    try:
+        loop_id = id(asyncio.get_running_loop())
+    except RuntimeError:
+        return httpx.AsyncClient(timeout=timeout_seconds)
+
+    client = _shared_clients.get(loop_id)
+    if client is None or client.is_closed:
+        client = httpx.AsyncClient(timeout=timeout_seconds)
+        _shared_clients[loop_id] = client
+    return client
 
 
 class OllamaQuestionItem(BaseModel):
@@ -95,6 +119,18 @@ class _OllamaBehavioralEvaluationSchema(BaseModel):
     concepts_to_revise: List[str] = Field(default_factory=list)
 
 
+class OllamaFollowupQuestionItem(BaseModel):
+    """Schema validation for an adaptive follow-up question."""
+
+    question_text: str = Field(..., min_length=8)
+    category: str = Field(default="technical")
+    difficulty: str = Field(default="Intermediate")
+    topic_or_skill: str = Field(default="General")
+    expected_key_points: List[str] = Field(default_factory=list)
+    reference_answer: Optional[str] = Field(default=None)
+    adaptive_reason: Optional[str] = Field(default=None)
+
+
 class OllamaLLMProvider(BaseLLMProvider):
     """Provider integrating local Ollama LLM runtime with fallback."""
 
@@ -105,8 +141,11 @@ class OllamaLLMProvider(BaseLLMProvider):
         timeout_seconds: Optional[float] = None,
         gen_num_predict: Optional[int] = None,
         eval_num_predict: Optional[int] = None,
+        followup_num_predict: Optional[int] = None,
         temperature: Optional[float] = None,
         num_ctx: Optional[int] = None,
+        num_thread: Optional[int] = None,
+        keep_alive: Optional[str] = None,
         think: Optional[bool] = None,
         fallback_provider: Optional[BaseLLMProvider] = None,
     ):
@@ -116,8 +155,11 @@ class OllamaLLMProvider(BaseLLMProvider):
         self.gen_timeout_seconds = timeout_seconds if timeout_seconds is not None else getattr(settings, "OLLAMA_GEN_TIMEOUT_SECONDS", 150.0)
         self.gen_num_predict = gen_num_predict if gen_num_predict is not None else getattr(settings, "OLLAMA_GEN_NUM_PREDICT", 1024)
         self.eval_num_predict = eval_num_predict if eval_num_predict is not None else getattr(settings, "OLLAMA_EVAL_NUM_PREDICT", 512)
+        self.followup_num_predict = followup_num_predict if followup_num_predict is not None else getattr(settings, "OLLAMA_FOLLOWUP_NUM_PREDICT", 384)
         self.temperature = temperature if temperature is not None else getattr(settings, "OLLAMA_TEMPERATURE", 0.2)
         self.num_ctx = num_ctx if num_ctx is not None else getattr(settings, "OLLAMA_NUM_CTX", 4096)
+        self.num_thread = num_thread if num_thread is not None else getattr(settings, "OLLAMA_NUM_THREAD", None)
+        self.keep_alive = keep_alive if keep_alive is not None else getattr(settings, "OLLAMA_KEEP_ALIVE", "10m")
         self.think: Optional[bool] = getattr(settings, "OLLAMA_THINK", False) if think is None else think
         self.fallback_provider = fallback_provider or OfflineDatasetLLMProvider()
         self.last_generation_source: Optional[str] = None
@@ -158,26 +200,32 @@ class OllamaLLMProvider(BaseLLMProvider):
         temp = self.temperature if temperature is None else temperature
         predict = self.eval_num_predict if num_predict is None else num_predict
         effective_timeout = self.timeout_seconds if timeout_seconds is None else timeout_seconds
+        options: Dict[str, Any] = {
+            "temperature": temp,
+            "num_predict": predict,
+            "num_ctx": self.num_ctx,
+        }
+        if self.num_thread is not None:
+            options["num_thread"] = int(self.num_thread)
+
         payload: Dict[str, Any] = {
             "model": self.model,
             "messages": messages,
             "stream": False,
             "format": response_format,
-            "options": {
-                "temperature": temp,
-                "num_predict": predict,
-                "num_ctx": self.num_ctx,
-            },
+            "options": options,
         }
+        if self.keep_alive:
+            payload["keep_alive"] = self.keep_alive
         if self.think is not None:
             payload["think"] = bool(self.think)
 
         start_time = time.perf_counter()
         try:
-            async with httpx.AsyncClient(timeout=effective_timeout) as client:
-                response = await client.post(url, json=payload)
-                response.raise_for_status()
-                data = response.json()
+            client = _get_shared_ollama_client(effective_timeout)
+            response = await client.post(url, json=payload, timeout=effective_timeout)
+            response.raise_for_status()
+            data = response.json()
             latency_ms = round((time.perf_counter() - start_time) * 1000, 1)
             logger.info("Ollama chat request completed in %.1f ms (model: %s).", latency_ms, self.model)
         except Exception as exc:
@@ -208,6 +256,7 @@ class OllamaLLMProvider(BaseLLMProvider):
         skills: List[str],
         resume_summary: Optional[str] = None,
         count: int = 5,
+        exclude_questions: Optional[List[str]] = None,
     ) -> List[Dict[str, Any]]:
         """Generate tailored interview questions via Ollama with fallback to offline dataset."""
         system_prompt = QUESTION_GENERATION_SYSTEM_PROMPT
@@ -218,6 +267,7 @@ class OllamaLLMProvider(BaseLLMProvider):
             skills=skills,
             resume_summary=resume_summary,
             count=count,
+            exclude_questions=exclude_questions,
         )
 
         messages = [
@@ -273,8 +323,26 @@ class OllamaLLMProvider(BaseLLMProvider):
             if not validated_questions:
                 raise ValueError("No questions passed Pydantic validation from Ollama output.")
 
+            # Filter out duplicates (against exclude_questions and intra-batch) and obvious type mismatches
+            seen_texts: List[str] = list(exclude_questions or [])
+            type_lower = (interview_type or "mixed").lower()
+            filtered: List[Dict[str, Any]] = []
+            for q in validated_questions:
+                q_cat = (q.get("category") or "").lower()
+                if type_lower == "technical" and q_cat in ("hr", "behavioral"):
+                    continue
+                if type_lower in ("hr", "behavioral") and q_cat in ("technical", "project_based"):
+                    continue
+                if is_question_duplicate(q["question_text"], seen_texts):
+                    continue
+                seen_texts.append(q["question_text"])
+                filtered.append(q)
+
+            if not filtered:
+                raise ValueError("All Ollama-generated questions were duplicates or mismatched interview type.")
+
             # Truncate to requested count if model generated extra
-            selected = validated_questions[:count]
+            selected = filtered[:count]
             self.last_generation_source = "ollama"
             logger.info("Successfully generated %d interview questions via Ollama (%s).", len(selected), self.model)
             return selected
@@ -294,6 +362,102 @@ class OllamaLLMProvider(BaseLLMProvider):
                 skills=skills,
                 resume_summary=resume_summary,
                 count=count,
+                exclude_questions=exclude_questions,
+            )
+
+    async def generate_followup_question(
+        self,
+        *,
+        role: str,
+        interview_type: str,
+        previous_question: str,
+        previous_answer: str,
+        previous_category: str,
+        topic_or_skill: Optional[str],
+        target_difficulty: str,
+        previous_score: float,
+        missed_concepts: Optional[List[str]] = None,
+        exclude_questions: Optional[List[str]] = None,
+    ) -> Optional[Dict[str, Any]]:
+        """Generate a single adaptive follow-up question via Ollama with deterministic fallback."""
+        user_content = build_followup_question_user_prompt(
+            role=role,
+            interview_type=interview_type,
+            previous_question=previous_question,
+            previous_answer=previous_answer,
+            previous_category=previous_category,
+            topic_or_skill=topic_or_skill,
+            target_difficulty=target_difficulty,
+            previous_score=previous_score,
+            missed_concepts=missed_concepts,
+        )
+        messages = [
+            {"role": "system", "content": FOLLOWUP_QUESTION_SYSTEM_PROMPT},
+            {"role": "user", "content": user_content},
+        ]
+        try:
+            parsed = await self._call_ollama(
+                messages=messages,
+                temperature=0.25,
+                num_predict=self.followup_num_predict,
+                response_format=OllamaFollowupQuestionItem.model_json_schema(),
+                timeout_seconds=min(self.timeout_seconds, 60.0),
+            )
+            validated = OllamaFollowupQuestionItem(**parsed)
+            existing = list(exclude_questions or []) + [previous_question]
+            if is_question_duplicate(validated.question_text, existing):
+                raise ValueError("Generated follow-up question duplicated a previous question.")
+
+            is_beh = validated.category.lower() in ("behavioral", "hr")
+            rubric = (
+                {
+                    "relevance_weight": 0.35,
+                    "completeness_weight": 0.35,
+                    "clarity_weight": 0.30,
+                }
+                if is_beh
+                else {
+                    "relevance_weight": 0.25,
+                    "technical_weight": 0.35,
+                    "clarity_weight": 0.20,
+                    "completeness_weight": 0.20,
+                }
+            )
+            reason = validated.adaptive_reason or (
+                f"Adaptive follow-up at {target_difficulty} difficulty based on previous score ({previous_score:.0f}/100)."
+            )
+            return {
+                "question_text": validated.question_text.strip(),
+                "category": previous_category,
+                "difficulty": target_difficulty,
+                "topic_or_skill": validated.topic_or_skill or topic_or_skill or role,
+                "expected_key_points": validated.expected_key_points or [],
+                "reference_answer": validated.reference_answer,
+                "evaluation_rubric": {
+                    **rubric,
+                    "is_follow_up": True,
+                    "adaptive_reason": reason,
+                },
+                "adaptive_reason": reason,
+            }
+        except (httpx.ConnectError, httpx.TimeoutException, httpx.HTTPError, json.JSONDecodeError, ValidationError, ValueError) as exc:
+            logger.warning(
+                "Ollama follow-up generation failed (%s: %s). Falling back to %s.",
+                type(exc).__name__,
+                exc,
+                type(self.fallback_provider).__name__,
+            )
+            return await self.fallback_provider.generate_followup_question(
+                role=role,
+                interview_type=interview_type,
+                previous_question=previous_question,
+                previous_answer=previous_answer,
+                previous_category=previous_category,
+                topic_or_skill=topic_or_skill,
+                target_difficulty=target_difficulty,
+                previous_score=previous_score,
+                missed_concepts=missed_concepts,
+                exclude_questions=exclude_questions,
             )
 
     async def evaluate_answer(
@@ -303,6 +467,9 @@ class OllamaLLMProvider(BaseLLMProvider):
         expected_key_points: List[str],
         reference_answer: Optional[str],
         student_answer: str,
+        difficulty: Optional[str] = None,
+        topic_or_skill: Optional[str] = None,
+        evaluation_rubric: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         """Evaluate a student's answer via Ollama with fallback to offline dataset."""
         cleaned_answer = student_answer.strip()
@@ -339,8 +506,8 @@ class OllamaLLMProvider(BaseLLMProvider):
             system_prompt = TECHNICAL_EVALUATION_SYSTEM_PROMPT
             user_content = build_technical_evaluation_user_prompt(
                 question=question,
-                topic_or_skill=category,
-                difficulty="Intermediate",
+                topic_or_skill=topic_or_skill or category,
+                difficulty=difficulty or "Intermediate",
                 expected_key_points=expected_key_points,
                 reference_answer=reference_answer,
                 student_answer=student_answer,
@@ -403,6 +570,14 @@ class OllamaLLMProvider(BaseLLMProvider):
                     "Elaborate on real-world use cases to strengthen credibility."
                 ],
                 "concepts_to_revise": validated.concepts_to_revise or (expected_key_points[:1] if expected_key_points else []),
+                "scoring_breakdown": build_scoring_breakdown(
+                    is_behavioral=is_behavioral,
+                    relevance_score=validated.relevance_score,
+                    technical_accuracy_score=tech_score,
+                    completeness_score=validated.completeness_score,
+                    clarity_score=validated.clarity_score,
+                    weights=evaluation_rubric,
+                ),
                 "evaluation_source": "ollama",
             }
             logger.info("Successfully evaluated answer via Ollama (%s). Score: %.1f", self.model, result["score"])
@@ -421,4 +596,7 @@ class OllamaLLMProvider(BaseLLMProvider):
                 expected_key_points=expected_key_points,
                 reference_answer=reference_answer,
                 student_answer=student_answer,
+                difficulty=difficulty,
+                topic_or_skill=topic_or_skill,
+                evaluation_rubric=evaluation_rubric,
             )

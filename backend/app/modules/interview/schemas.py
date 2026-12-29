@@ -20,6 +20,14 @@ class AnswerSubmitRequest(BaseModel):
     is_voice_response: bool = False
     duration_seconds: Optional[float] = None
     delivery_metrics: Optional[Dict[str, Any]] = None
+    audio_file_path: Optional[str] = Field(
+        default=None,
+        description="Optional server-returned filename from /audio-upload to associate with the answer",
+    )
+    is_final_draft: bool = Field(
+        default=False,
+        description="True when client auto-saves a non-empty draft right as the timer expires",
+    )
 
 
 # Response Schemas
@@ -34,6 +42,9 @@ class QuestionOut(BaseModel):
     topic_or_skill: Optional[str] = None
     expected_key_points: List[str] = []
     reference_answer: Optional[str] = None
+    evaluation_rubric: Optional[Dict[str, Any]] = None
+    is_follow_up: bool = False
+    adaptive_reason: Optional[str] = None
 
 
 class AnswerOut(BaseModel):
@@ -51,6 +62,7 @@ class AnswerOut(BaseModel):
     detailed_feedback: Optional[str] = None
     improvement_tips: Optional[List[str]] = []
     concepts_to_revise: Optional[List[str]] = []
+    scoring_breakdown: Optional[List[Dict[str, Any]]] = None
     delivery_metrics: Optional[Dict[str, Any]] = None
     evaluation_source: Optional[str] = Field(
         default=None,
@@ -81,6 +93,10 @@ class InterviewSessionOut(BaseModel):
     recommendations: Optional[List[Dict[str, Any]]] = []
     started_at: datetime
     ended_at: Optional[datetime] = None
+    expires_at: Optional[datetime] = None
+    remaining_seconds: Optional[int] = None
+    server_time: Optional[datetime] = None
+    auto_ended: bool = False
     questions: List[QuestionOut] = []
 
 
@@ -94,7 +110,11 @@ class InterviewSessionListItem(BaseModel):
     duration_minutes: int
     status: str
     total_questions: int
+    answered_count: int = 0
     overall_score: Optional[float] = None
+    technical_score: Optional[float] = None
+    communication_score: Optional[float] = None
+    voice_fluency_score: Optional[float] = None
     started_at: datetime
     ended_at: Optional[datetime] = None
 
@@ -103,6 +123,10 @@ class InterviewHistoryResponse(BaseModel):
     total_interviews: int
     completed_interviews: int
     average_score: float
+    average_technical_score: Optional[float] = None
+    average_communication_score: Optional[float] = None
+    average_voice_fluency_score: Optional[float] = None
+    score_trend: List[Dict[str, Any]] = []
     sessions: List[InterviewSessionListItem]
 
 
@@ -127,7 +151,11 @@ class InterviewResultsResponse(BaseModel):
     recommendations: List[RecommendationItem]
     started_at: datetime
     ended_at: Optional[datetime]
+    duration_seconds_used: Optional[float] = None
     total_questions: int
+    answered_count: int = 0
+    auto_ended: bool = False
+    voice_summary: Optional[Dict[str, Any]] = None
     evaluation_source: Optional[str] = Field(
         default=None,
         description="Session-level evaluation source ('ollama', 'offline_fallback', or 'hybrid')",
@@ -140,3 +168,4 @@ class AudioUploadResponse(BaseModel):
     transcript: str
     duration_seconds: float
     delivery_metrics: Dict[str, Any]
+    audio_file_path: Optional[str] = None

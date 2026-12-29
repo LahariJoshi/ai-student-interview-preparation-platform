@@ -83,8 +83,11 @@ class Settings(BaseSettings):
     OLLAMA_GEN_TIMEOUT_SECONDS: float = 150.0
     OLLAMA_GEN_NUM_PREDICT: int = 1024
     OLLAMA_EVAL_NUM_PREDICT: int = 512
+    OLLAMA_FOLLOWUP_NUM_PREDICT: int = Field(default=384, ge=128, le=2048)
     OLLAMA_TEMPERATURE: float = 0.2
     OLLAMA_NUM_CTX: int = 4096
+    OLLAMA_NUM_THREAD: Optional[int] = Field(default=None, ge=1, le=32)
+    OLLAMA_KEEP_ALIVE: str = "10m"
     OLLAMA_THINK: Optional[bool] = False
 
     # Resume & ATS Hybrid Ollama Settings

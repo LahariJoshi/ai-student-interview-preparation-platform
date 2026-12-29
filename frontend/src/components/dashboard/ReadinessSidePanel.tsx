@@ -10,6 +10,8 @@ interface ReadinessSidePanelProps {
   resumeQualityScore?: number | null;
   codingAccuracy?: number;
   interviewScore?: number | null;
+  interviewCommunicationAvg?: number | null;
+  interviewVoiceFluencyAvg?: number | null;
 }
 
 export default function ReadinessSidePanel({
@@ -18,6 +20,8 @@ export default function ReadinessSidePanel({
   resumeQualityScore,
   codingAccuracy = 75,
   interviewScore,
+  interviewCommunicationAvg,
+  interviewVoiceFluencyAvg,
 }: ReadinessSidePanelProps) {
   const percentage = Math.min(100, Math.max(0, Math.round(score)));
 
@@ -57,6 +61,22 @@ export default function ReadinessSidePanel({
       label: "Mock Interview Delivery",
       value: interviewScore !== null && interviewScore !== undefined ? `${Math.round(interviewScore)}%` : "Pending",
       status: (interviewScore || 0) >= 70 ? "good" : "warning",
+    },
+    {
+      label: "Interview Communication",
+      value:
+        interviewCommunicationAvg !== null && interviewCommunicationAvg !== undefined
+          ? `${Math.round(interviewCommunicationAvg)}%`
+          : "Pending",
+      status: (interviewCommunicationAvg || 0) >= 70 ? "good" : "warning",
+    },
+    {
+      label: "Voice Fluency",
+      value:
+        interviewVoiceFluencyAvg !== null && interviewVoiceFluencyAvg !== undefined
+          ? `${Math.round(interviewVoiceFluencyAvg)}%`
+          : "Pending",
+      status: (interviewVoiceFluencyAvg || 0) >= 70 ? "good" : "warning",
     },
   ];
 

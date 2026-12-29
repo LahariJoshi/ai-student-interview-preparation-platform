@@ -43,6 +43,18 @@ class MetricSummaryOut(BaseModel):
         None,
         description="Average score of completed mock interviews (0-100), or None if 0 completed."
     )
+    interview_technical_avg: Optional[float] = Field(
+        None,
+        description="Average technical score across completed technical/mixed mock interviews (0-100), or None."
+    )
+    interview_communication_avg: Optional[float] = Field(
+        None,
+        description="Average communication/clarity score across completed mock interviews (0-100), or None."
+    )
+    interview_voice_fluency_avg: Optional[float] = Field(
+        None,
+        description="Average objective voice fluency score across analyzed voice responses (0-100), or None."
+    )
     readiness_score: float = Field(
         0.0,
         description="Calculated interview readiness score (0-100) strictly from available evaluations without arbitrary baseline."
