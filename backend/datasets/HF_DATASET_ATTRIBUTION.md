@@ -63,3 +63,15 @@ backend\venv\Scripts\python.exe backend\scripts\import_hf_apps_dataset.py --targ
 backend\venv\Scripts\python.exe backend\seed_coding_questions.py
 ```
 The import script is deterministic and idempotent: it skips duplicates against the original 250 curated questions and preserves existing `CodingQuestion` UUIDs and `CodingSubmission` history.
+
+## Standardization & Third-Party Rights Flags
+- Built directly on `bee32f9` (preserving all 84 replacement questions, `75 Easy / 125 Medium / 50 Hard` difficulty distribution, 500 total questions, and `2,410` total bank test cases).
+- Replaced all 250 generic display titles (`Codeforces ...` x232, `AtCoder ...` x18) with unique, descriptive Title Case English task names matching the original 250-question bank convention (166 overlapping entries reused after verifying exact description match against `096a883`; 84 replacement entries newly titled).
+- Faithfully translated the 2 Russian-language problem statements into English (`translated_from: "ru"`):
+  - `apps-codeforces-646b-0a886357` — *Recover Overlapping Merged Message*
+  - `apps-codeforces-649b-5fb522c7` — *Shortest Travel Time in Circular Building*
+- Normalized 3 Cyrillic homoglyphs (`С++` -> `C++` in `325B`, `343C`, `348A`), removed decorative non-ASCII credit headers, zero-width spaces, legacy `%lld` notices, and `[Image]` placeholders, and standardized `-----Section-----` banners into clean Markdown (`### Input Format`, `### Output Format`, `### Notes`, and structured `constraints`).
+- Every APPS entry keeps its original `slug`, `topic`, `difficulty`, `starter_code`, `test_cases`, and `source_*` provenance metadata unchanged, and includes:
+  - `license`: `"MIT (codeparrot/apps dataset card)"`
+  - `rights_flag`: `"third_party_source_statement"` (248 entries) or `"translated_third_party_source_statement"` (2 translated Russian entries)
+- **Rights review notice**: While the `codeparrot/apps` dataset card is MIT-licensed, the underlying problem statements originate from `codeforces.com` (232) and `atcoder.jp` (18). The team should review third-party statement reuse and translation rights before public commercial deployment. Note also that a small subset of April Fools entries inherited from `bee32f9` (`409c`, `409f`, `784a`, `784c`, `952a`, `952f`) are preserved unchanged to maintain test-case integrity and difficulty balance.

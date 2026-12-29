@@ -30,15 +30,28 @@ def test_bank_integrity_and_enhancements():
     summary = get_bank_summary()
     assert summary["total_questions"] == 500
     assert len({q["slug"] for q in questions}) == 500
+    assert len({q["title"].lower().strip() for q in questions}) == 500
     assert "rust" not in ALLOWED_LANGUAGES
 
     hf_items = [q for q in questions if q.get("source_dataset") == "codeparrot/apps"]
     assert len(hf_items) == 250
     hf_diffs = {d: sum(1 for q in hf_items if q["difficulty"] == d) for d in ("Easy", "Medium", "Hard")}
-    assert hf_diffs["Easy"] > 0 and hf_diffs["Medium"] > 0 and hf_diffs["Hard"] > 0, f"Unbalanced HF diffs: {hf_diffs}"
+    assert hf_diffs == {"Easy": 75, "Medium": 125, "Hard": 50}, f"Unexpected HF diffs: {hf_diffs}"
+    generic_title_re = re.compile(r"^(Codeforces|AtCoder|CodeChef|APPS Problem|LeetCode|SPOJ|UVa|TopCoder)\b", re.I)
+    non_en_re = re.compile(r"[\u0400-\u04FF\u3040-\u30FF\u4E00-\u9FFF\uAC00-\uD7AF]")
     for q in hf_items:
         assert q.get("source_revision") == "21e74ddf8de1a21436da12e3e653065c5213e9d1"
         assert "solution" not in q and "solutions" not in q, f"Reference solution leaked in {q['slug']}"
+        assert not generic_title_re.match(q["title"]), f"Generic title in {q['slug']}: {q['title']}"
+        assert not non_en_re.search(" ".join([q["title"], q["description"], q["constraints"], " ".join(q.get("hints", []))])), (
+            f"Non-English script in {q['slug']}"
+        )
+        assert not re.search(r"-----\s*[A-Za-z]", q["description"]), f"Raw banner header in {q['slug']}"
+        assert not re.search(r"\[Image\]", q["description"], re.I), f"Image placeholder in {q['slug']}"
+        assert "%lld" not in q["description"] and "%I64d" not in q["description"], f"Legacy %lld in {q['slug']}"
+        assert q.get("license") == "MIT (codeparrot/apps dataset card)", f"Missing license flag in {q['slug']}"
+        expected_flag = "translated_third_party_source_statement" if q.get("translated_from") == "ru" else "third_party_source_statement"
+        assert q.get("rights_flag") == expected_flag, f"Unexpected rights_flag in {q['slug']}: {q.get('rights_flag')}"
         low_desc = q["description"].lower()
         assert not any(
             m in low_desc
@@ -290,14 +303,21 @@ async def test_server_side_submission_filtering_and_accuracy_metrics(
 
 
 async def test_seed_500_questions_idempotent(db_session: AsyncSession):
+    from sqlalchemy import select
     from seed_coding_questions import seed_questions_to_session
 
     s1 = await seed_questions_to_session(db_session)
     assert s1["total_questions"] == 500
     assert s1["total_test_cases"] == 2410
 
-    # Re-seeding is strictly idempotent (0 new questions, 0 new test cases)
+    rows_before = (await db_session.execute(select(CodingQuestion.slug, CodingQuestion.id))).all()
+    ids_before = {slug: qid for slug, qid in rows_before}
+
+    # Re-seeding is strictly idempotent (0 new questions, 0 new test cases, identical UUIDs)
     s2 = await seed_questions_to_session(db_session)
     assert s2["total_questions"] == 500
     assert s2["inserted_questions"] == 0
     assert s2["inserted_test_cases"] == 0
+
+    rows_after = (await db_session.execute(select(CodingQuestion.slug, CodingQuestion.id))).all()
+    assert {slug: qid for slug, qid in rows_after} == ids_before
