@@ -30,6 +30,15 @@ export interface CodingQuestionSummary {
   created_at: string;
 }
 
+export interface QuestionSourceAttribution {
+  source_dataset: string;
+  source_revision?: string | null;
+  source_split?: string | null;
+  source_url?: string | null;
+  license: string;
+  citation?: string | null;
+}
+
 export interface CodingQuestionDetail {
   id: string;
   title: string;
@@ -42,6 +51,7 @@ export interface CodingQuestionDetail {
   starter_code: Record<string, string>;
   sample_test_cases: CodingTestCaseSample[];
   is_solved?: boolean | null;
+  source_attribution?: QuestionSourceAttribution | null;
   created_at: string;
   updated_at: string;
 }
@@ -233,6 +243,8 @@ export interface CodingProgressSummary {
   total_questions_attempted: number;
   total_questions_solved: number;
   solve_rate_percentage: number;
+  submission_accuracy_percentage?: number;
+  first_attempt_accuracy_percentage?: number;
   total_submissions: number;
   overall_coding_score: number;
   easy_solved: number;

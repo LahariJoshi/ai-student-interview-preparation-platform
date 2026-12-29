@@ -502,6 +502,10 @@ async def submit_code(
 async def list_user_submissions(
     question_id: Optional[uuid.UUID] = Query(None, description="Filter submissions by question ID"),
     status: Optional[str] = Query(None, description="Filter submissions by status"),
+    search: Optional[str] = Query(None, description="Search by question title, topic, or slug"),
+    verdict: Optional[str] = Query(None, description="Filter by verdict (accepted, wrong_answer, error, timeout, mle, compilation_error, runtime_error, ole)"),
+    difficulty: Optional[str] = Query(None, description="Filter by question difficulty"),
+    language: Optional[str] = Query(None, description="Filter by programming language"),
     page: Optional[int] = Query(None, ge=1, description="1-indexed page number"),
     limit: int = Query(50, ge=1, le=100, description="Items per page"),
     skip: Optional[int] = Query(None, ge=0, description="Offset"),
@@ -524,6 +528,10 @@ async def list_user_submissions(
         user_id=current_user.id,
         question_id=question_id,
         status_filter=status,
+        search=search,
+        verdict_filter=verdict,
+        difficulty_filter=difficulty,
+        language_filter=language,
         skip=effective_skip,
         limit=limit,
     )

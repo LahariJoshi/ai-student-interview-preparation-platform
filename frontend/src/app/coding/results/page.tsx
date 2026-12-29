@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useCallback, Suspense, useMemo } from "react";
+import React, { useState, useEffect, useCallback, Suspense } from "react";
 import { useSearchParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
@@ -48,6 +48,7 @@ function ResultsContent() {
   const [search, setSearch] = useState<string>("");
   const [verdictFilter, setVerdictFilter] = useState<string>("all");
   const [difficultyFilter, setDifficultyFilter] = useState<string>("all");
+  const [languageFilter, setLanguageFilter] = useState<string>("all");
   const [page, setPage] = useState<number>(1);
   const [totalPages, setTotalPages] = useState<number>(1);
   const [totalCount, setTotalCount] = useState<number>(0);
@@ -77,6 +78,10 @@ function ResultsContent() {
       const params = new URLSearchParams();
       params.append("page", page.toString());
       params.append("limit", limit.toString());
+      if (search.trim()) params.append("search", search.trim());
+      if (verdictFilter !== "all") params.append("verdict", verdictFilter);
+      if (difficultyFilter !== "all") params.append("difficulty", difficultyFilter);
+      if (languageFilter !== "all") params.append("language", languageFilter);
 
       const data = await apiFetch<SubmissionListResponse>(`/coding/submissions?${params.toString()}`);
       setSubmissionsList(data.submissions || []);
@@ -87,7 +92,7 @@ function ResultsContent() {
     } finally {
       setLoading(false);
     }
-  }, [page, limit]);
+  }, [page, limit, search, verdictFilter, difficultyFilter, languageFilter]);
 
   useEffect(() => {
     if (submissionId) {
@@ -97,30 +102,7 @@ function ResultsContent() {
     }
   }, [submissionId, fetchSingleSubmission, fetchAllSubmissions]);
 
-  const filteredSubmissions = useMemo(() => {
-    return submissionsList.filter((item) => {
-      if (search.trim()) {
-        const query = search.toLowerCase();
-        const matchesTitle = item.question_title?.toLowerCase().includes(query);
-        const matchesTopic = item.question_topic?.toLowerCase().includes(query);
-        if (!matchesTitle && !matchesTopic) return false;
-      }
-
-      if (verdictFilter !== "all") {
-        const itemVerdict = (item.verdict || item.status).toLowerCase();
-        if (verdictFilter === "accepted" && !itemVerdict.includes("accepted")) return false;
-        if (verdictFilter === "wrong_answer" && !itemVerdict.includes("wrong")) return false;
-        if (verdictFilter === "error" && (!itemVerdict.includes("error") && !itemVerdict.includes("failed"))) return false;
-        if (verdictFilter === "timeout" && !itemVerdict.includes("time")) return false;
-      }
-
-      if (difficultyFilter !== "all") {
-        if (item.question_difficulty?.toLowerCase() !== difficultyFilter.toLowerCase()) return false;
-      }
-
-      return true;
-    });
-  }, [submissionsList, search, verdictFilter, difficultyFilter]);
+  const filteredSubmissions = submissionsList;
 
   if (authLoading) {
     return (
@@ -229,6 +211,16 @@ function ResultsContent() {
                   {submission.result?.score?.toFixed(1) || 0}
                   <span className="text-xs text-[#8993A0] font-normal"> / 100</span>
                 </span>
+                {perfMetrics && (
+                  <p className="text-[11px] text-[#8993A0] mt-1">
+                    Runtime: <strong>{Math.round(perfMetrics.coding_metrics.execution_time_ms)} ms</strong> &bull; Memory:{" "}
+                    <strong>
+                      {perfMetrics.coding_metrics.memory_kb != null
+                        ? `${Math.round(perfMetrics.coding_metrics.memory_kb)} KB`
+                        : "N/A"}
+                    </strong>
+                  </p>
+                )}
               </div>
             </div>
 
@@ -291,28 +283,56 @@ function ResultsContent() {
           <input
             type="text"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => {
+              setSearch(e.target.value);
+              setPage(1);
+            }}
             placeholder="Search submission by problem title or topic..."
             className="w-full bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl pl-10 pr-4 py-2.5 text-xs text-[#202B38] placeholder-[#8993A0] focus:outline-none focus:border-[#123E63] transition"
           />
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <select
             value={verdictFilter}
-            onChange={(e) => setVerdictFilter(e.target.value)}
+            onChange={(e) => {
+              setVerdictFilter(e.target.value);
+              setPage(1);
+            }}
             className="bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3 py-2 text-xs text-[#202B38] font-medium focus:outline-none focus:border-[#123E63]"
           >
             <option value="all">All Verdicts</option>
             <option value="accepted">Accepted</option>
             <option value="wrong_answer">Wrong Answer</option>
-            <option value="error">Runtime Error</option>
-            <option value="timeout">Time Limit</option>
+            <option value="compilation_error">Compilation Error</option>
+            <option value="runtime_error">Runtime Error</option>
+            <option value="mle">Memory Limit Exceeded</option>
+            <option value="ole">Output Limit Exceeded</option>
+            <option value="timeout">Time Limit Exceeded</option>
+          </select>
+
+          <select
+            value={languageFilter}
+            onChange={(e) => {
+              setLanguageFilter(e.target.value);
+              setPage(1);
+            }}
+            className="bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3 py-2 text-xs text-[#202B38] font-medium focus:outline-none focus:border-[#123E63]"
+          >
+            <option value="all">All Languages</option>
+            <option value="python">Python</option>
+            <option value="javascript">JavaScript</option>
+            <option value="typescript">TypeScript</option>
+            <option value="java">Java</option>
+            <option value="cpp">C++</option>
           </select>
 
           <select
             value={difficultyFilter}
-            onChange={(e) => setDifficultyFilter(e.target.value)}
+            onChange={(e) => {
+              setDifficultyFilter(e.target.value);
+              setPage(1);
+            }}
             className="bg-[#F8F9FA] border border-[#E5E9EF] rounded-xl px-3 py-2 text-xs text-[#202B38] font-medium focus:outline-none focus:border-[#123E63]"
           >
             <option value="all">All Difficulties</option>

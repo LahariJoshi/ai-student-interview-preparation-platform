@@ -1,16 +1,28 @@
 "use client";
 
-import React, { useState } from "react";
-import { useRouter } from "next/navigation";
+import React, { useState, useEffect, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import QuestionList from "@/components/coding/QuestionList";
 import CodingProgress from "@/components/coding/CodingProgress";
-import { Code2, BarChart2, BookOpen, Sparkles } from "lucide-react";
+import { Code2, BarChart2, BookOpen } from "lucide-react";
 
-export default function CodingPage() {
+function CodingPageContent() {
   const { user, isLoading } = useAuth();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState<"problems" | "progress">("problems");
+
+  const topicParam = searchParams.get("topic");
+  const difficultyParam = searchParams.get("difficulty");
+  const searchParam = searchParams.get("search");
+  const statusParam = searchParams.get("status");
+
+  useEffect(() => {
+    if (topicParam || difficultyParam || searchParam || statusParam) {
+      setActiveTab("problems");
+    }
+  }, [topicParam, difficultyParam, searchParam, statusParam]);
 
   if (isLoading) {
     return (
@@ -39,7 +51,7 @@ export default function CodingPage() {
             Technical Coding Practice
           </h2>
           <p className="text-xs sm:text-sm text-[#8993A0] mt-1">
-            Solve algorithmic problems in Python, Java, or C++ with automated test cases, execution memory profiling, and topic proficiency metrics.
+            Solve algorithmic problems in Python, JavaScript, TypeScript, Java, or C++ with automated sample &amp; hidden tests, runtime/memory metrics, and topic analytics.
           </p>
         </div>
 
@@ -71,7 +83,25 @@ export default function CodingPage() {
       </div>
 
       {/* Main Tab Content */}
-      {activeTab === "problems" ? <QuestionList /> : <CodingProgress />}
+      {activeTab === "problems" ? (
+        <QuestionList />
+      ) : (
+        <CodingProgress />
+      )}
     </div>
+  );
+}
+
+export default function CodingPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="py-16 text-center text-[#8993A0] text-xs font-semibold">
+          Loading coding sandbox...
+        </div>
+      }
+    >
+      <CodingPageContent />
+    </Suspense>
   );
 }

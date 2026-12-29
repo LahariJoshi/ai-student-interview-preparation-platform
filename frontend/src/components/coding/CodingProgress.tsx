@@ -156,26 +156,28 @@ export default function CodingProgress() {
           <p className="text-[11px] text-[#8993A0] mt-1">{progress.total_questions_attempted} attempted</p>
         </div>
 
-        {/* Solve Rate */}
+        {/* Solve Rate & Accuracy */}
         <div className="bg-white rounded-2xl p-5 shadow-card border border-[#E5E9EF]">
           <span className="text-[11px] font-bold text-[#8993A0] uppercase tracking-wider block">
-            Solve Accuracy
+            Submission Accuracy
           </span>
           <div className="text-3xl font-extrabold text-[#202B38] mt-1">
-            {progress.solve_rate_percentage.toFixed(1)}%
+            {(progress.submission_accuracy_percentage ?? 0).toFixed(1)}%
           </div>
-          <p className="text-[11px] text-[#8993A0] mt-1">Pass rate on first submission</p>
+          <p className="text-[11px] text-[#8993A0] mt-1">
+            First-attempt: {(progress.first_attempt_accuracy_percentage ?? 0).toFixed(1)}%
+          </p>
         </div>
 
-        {/* Submissions */}
+        {/* Submissions & Bank Solve Rate */}
         <div className="bg-white rounded-2xl p-5 shadow-card border border-[#E5E9EF]">
           <span className="text-[11px] font-bold text-[#8993A0] uppercase tracking-wider block">
-            Total Runs
+            Bank Solve Rate
           </span>
           <div className="text-3xl font-extrabold text-[#F5A623] mt-1">
-            {progress.total_submissions}
+            {progress.solve_rate_percentage.toFixed(1)}%
           </div>
-          <p className="text-[11px] text-[#8993A0] mt-1">Evaluated code runs</p>
+          <p className="text-[11px] text-[#8993A0] mt-1">{progress.total_submissions} evaluated submissions</p>
         </div>
       </div>
 
@@ -265,6 +267,13 @@ export default function CodingProgress() {
                   <p className="text-[11px] text-[#8993A0]">
                     {wt.recommended_focus}
                   </p>
+                  <Link
+                    href={`/coding?topic=${encodeURIComponent(wt.topic)}`}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold text-[#123E63] hover:underline pt-1"
+                  >
+                    <span>Practice {wt.topic}</span>
+                    <ArrowRight className="w-3 h-3" />
+                  </Link>
                 </div>
               ))}
             </div>
@@ -303,6 +312,63 @@ export default function CodingProgress() {
                     <td className="px-5 py-3 text-right">{getProficiencyBadge(t.proficiency_level)}</td>
                   </tr>
                 ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+      {/* Recent Submission History */}
+      {history.length > 0 && (
+        <div className="bg-white rounded-2xl shadow-card border border-[#E5E9EF] overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#E5E9EF] flex items-center justify-between">
+            <h3 className="text-sm font-bold text-[#202B38] flex items-center gap-2">
+              <History className="w-4 h-4 text-[#123E63]" />
+              <span>Recent Performance History</span>
+            </h3>
+            <Link
+              href="/coding/results"
+              className="text-xs font-bold text-[#123E63] hover:underline flex items-center gap-1"
+            >
+              <span>View All</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </Link>
+          </div>
+          <div className="overflow-x-auto">
+            <table className="w-full text-left text-xs">
+              <thead className="bg-[#F8F9FA] text-[#8993A0] uppercase text-[10px] font-bold border-b border-[#E5E9EF]">
+                <tr>
+                  <th className="px-5 py-3">Problem</th>
+                  <th className="px-5 py-3">Topic</th>
+                  <th className="px-5 py-3">Language</th>
+                  <th className="px-5 py-3">Verdict</th>
+                  <th className="px-5 py-3">Score</th>
+                  <th className="px-5 py-3 text-right">Date</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-[#E5E9EF] text-[#202B38]">
+                {history.map((item) => {
+                  const accepted = item.verdict === "Accepted";
+                  return (
+                    <tr key={item.submission_id} className="hover:bg-[#F8F9FA] transition">
+                      <td className="px-5 py-3 font-bold">
+                        <Link href={`/coding/results?submissionId=${item.submission_id}`} className="hover:text-[#123E63]">
+                          {item.question_title}
+                        </Link>
+                      </td>
+                      <td className="px-5 py-3 text-[#8993A0]">{item.topic}</td>
+                      <td className="px-5 py-3 font-mono uppercase text-[11px] text-[#8993A0]">{item.language}</td>
+                      <td className="px-5 py-3">
+                        <span className={`font-bold ${accepted ? "text-emerald-700" : "text-red-600"}`}>
+                          {item.verdict}
+                        </span>
+                      </td>
+                      <td className="px-5 py-3 font-bold">{item.score.toFixed(0)}/100</td>
+                      <td className="px-5 py-3 text-right text-[#8993A0] text-[11px]">
+                        {new Date(item.created_at).toLocaleDateString()}
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           </div>

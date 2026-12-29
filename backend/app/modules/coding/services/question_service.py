@@ -23,6 +23,15 @@ from app.modules.coding.schemas import (
 )
 
 
+def _resolve_question_attribution(slug: str) -> Optional[Dict[str, Any]]:
+    """Lookup preserved dataset attribution metadata without requiring DB schema changes."""
+    try:
+        from datasets.bank import get_question_attribution
+        return get_question_attribution(slug)
+    except Exception:
+        return None
+
+
 def slugify(text: str) -> str:
     """Generate a clean URL-friendly slug from text."""
     slug = text.lower().strip()
@@ -298,6 +307,7 @@ async def get_question_by_id_or_slug(
         "starter_code": question.starter_code or {},
         "sample_test_cases": sample_cases,
         "is_solved": is_solved,
+        "source_attribution": _resolve_question_attribution(question.slug),
         "created_at": question.created_at,
         "updated_at": question.updated_at,
     }
@@ -591,6 +601,7 @@ async def get_random_question(
         "starter_code": question.starter_code or {},
         "sample_test_cases": sample_cases,
         "is_solved": is_solved,
+        "source_attribution": _resolve_question_attribution(question.slug),
         "created_at": question.created_at,
         "updated_at": question.updated_at,
     }

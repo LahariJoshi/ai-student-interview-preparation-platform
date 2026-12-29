@@ -41,7 +41,7 @@ export default function PerformanceDashboardPage() {
     atsScore: null,
     resumeQualityScore: null,
     codingSolved: 0,
-    codingTotal: 222,
+    codingTotal: 0,
     codingAccuracy: 0,
     interviewCount: 0,
     interviewAvgScore: null,
@@ -119,7 +119,7 @@ export default function PerformanceDashboardPage() {
       </div>
 
       {/* 1. Four Top Summary Cards matching reference proportions */}
-      <MetricCards data={metrics} isLoading={loading && authLoading} />
+      <MetricCards data={metrics} isLoading={loading || authLoading} />
 
       {/* 2. Main Performance Center-Left Grid + Right Side Panel */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">

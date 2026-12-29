@@ -73,7 +73,7 @@ ALLOWED_DIFFICULTIES = {"Easy", "Medium", "Hard"}
 ALLOWED_STATUSES = {"all", "solved", "unsolved"}
 ALLOWED_SORT_FIELDS = {"created_at", "title", "difficulty"}
 ALLOWED_SORT_ORDERS = {"asc", "desc"}
-ALLOWED_LANGUAGES = {"python", "javascript", "typescript", "java", "cpp", "rust"}
+ALLOWED_LANGUAGES = {"python", "javascript", "typescript", "java", "cpp"}
 ALLOWED_SUBMISSION_STATUSES = {"pending", "running", "completed", "failed"}
 
 
@@ -163,6 +163,15 @@ class QuestionListOut(BaseModel):
     questions: List[QuestionListItemOut]
 
 
+class QuestionSourceAttributionOut(BaseModel):
+    source_dataset: str
+    source_revision: Optional[str] = None
+    source_split: Optional[str] = None
+    source_url: Optional[str] = None
+    license: str = "MIT"
+    citation: Optional[str] = None
+
+
 class QuestionDetailOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -177,6 +186,7 @@ class QuestionDetailOut(BaseModel):
     starter_code: Dict[str, str] = Field(default_factory=dict)
     sample_test_cases: List[TestCaseSampleOut] = Field(default_factory=list)
     is_solved: Optional[bool] = None
+    source_attribution: Optional[QuestionSourceAttributionOut] = None
     created_at: datetime
     updated_at: datetime
 
@@ -198,6 +208,11 @@ class SubmissionCreate(BaseModel):
     @classmethod
     def validate_language(cls, v: str) -> str:
         clean = v.strip().lower()
+        if clean == "c++":
+            clean = "cpp"
+        if clean == "rust":
+            # Defer explicit unsupported-language rejection to execution_policy (HTTP 400)
+            return clean
         if clean not in ALLOWED_LANGUAGES:
             raise ValueError(
                 f"Language '{v}' is not supported. Supported languages: {', '.join(sorted(ALLOWED_LANGUAGES))}"
@@ -250,6 +265,11 @@ class CodeRunRequest(BaseModel):
     @classmethod
     def validate_language(cls, v: str) -> str:
         clean = v.strip().lower()
+        if clean == "c++":
+            clean = "cpp"
+        if clean == "rust":
+            # Defer explicit unsupported-language rejection to execution_policy (HTTP 400)
+            return clean
         if clean not in ALLOWED_LANGUAGES:
             raise ValueError(
                 f"Language '{v}' is not supported. Supported languages: {', '.join(sorted(ALLOWED_LANGUAGES))}"
@@ -408,6 +428,8 @@ class CodingProgressSummaryOut(BaseModel):
     total_questions_attempted: int
     total_questions_solved: int
     solve_rate_percentage: float
+    submission_accuracy_percentage: float = 0.0
+    first_attempt_accuracy_percentage: float = 0.0
     total_submissions: int
     overall_coding_score: float
     easy_solved: int
