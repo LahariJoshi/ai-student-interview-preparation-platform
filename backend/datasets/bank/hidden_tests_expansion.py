@@ -45,7 +45,7 @@ EXTRA_HIDDEN_TESTS: Dict[str, List[Dict[str, Any]]] = {
         {"input_data": "[4, 0, 4, 3, 3]\n5", "expected_output": "2.8"},
     ],
     "subarray-sum-equals-k": [
-        {"input_data": "[1, -1, 0]\n0", "expected_output": "3"},
+        {"input_data": "[-1, -1, 1]\n0", "expected_output": "1"},
         {"input_data": "[0, 0, 0]\n0", "expected_output": "6"},
     ],
     "valid-anagram": [
@@ -53,15 +53,15 @@ EXTRA_HIDDEN_TESTS: Dict[str, List[Dict[str, Any]]] = {
         {"input_data": "\"aacc\"\n\"ccac\"", "expected_output": "false"},
     ],
     "longest-common-prefix": [
-        {"input_data": "[\"a\"]", "expected_output": "a"},
+        {"input_data": "[\"ab\", \"a\"]", "expected_output": "a"},
         {"input_data": "[\"interspace\", \"interstellar\", \"interstate\"]", "expected_output": "inters"},
     ],
     "first-unique-character-in-a-string": [
         {"input_data": "\"z\"", "expected_output": "0"},
-        {"input_data": "\"aabb\"", "expected_output": "-1"},
+        {"input_data": "\"dddccdbba\"", "expected_output": "8"},
     ],
     "length-of-last-word": [
-        {"input_data": "\"   fly me   to   the moon  \"", "expected_output": "4"},
+        {"input_data": "\"luffy\"", "expected_output": "5"},
         {"input_data": "\"a\"", "expected_output": "1"},
     ],
     "valid-parentheses": [
@@ -69,12 +69,12 @@ EXTRA_HIDDEN_TESTS: Dict[str, List[Dict[str, Any]]] = {
         {"input_data": "\"]\"", "expected_output": "false"},
     ],
     "binary-search": [
-        {"input_data": "[5]\n5", "expected_output": "0"},
+        {"input_data": "[-10, -3, 0, 5, 9, 12]\n-10", "expected_output": "0"},
         {"input_data": "[5]\n-5", "expected_output": "-1"},
     ],
     "search-insert-position": [
         {"input_data": "[1, 3, 5, 6]\n0", "expected_output": "0"},
-        {"input_data": "[1, 3, 5, 6]\n7", "expected_output": "4"},
+        {"input_data": "[1, 3, 5, 6]\n4", "expected_output": "2"},
     ],
     "climbing-stairs": [
         {"input_data": "1", "expected_output": "1"},
@@ -85,23 +85,23 @@ EXTRA_HIDDEN_TESTS: Dict[str, List[Dict[str, Any]]] = {
         {"input_data": "[2, 1, 1, 2]", "expected_output": "4"},
     ],
     "coin-change": [
-        {"input_data": "[2]\n3", "expected_output": "-1"},
-        {"input_data": "[1]\n0", "expected_output": "0"},
+        {"input_data": "[1, 2, 5]\n0", "expected_output": "0"},
+        {"input_data": "[2, 5, 10, 1]\n27", "expected_output": "4"},
     ],
     "maximum-subarray": [
         {"input_data": "[-5, -2, -8]", "expected_output": "-2"},
-        {"input_data": "[1]", "expected_output": "1"},
+        {"input_data": "[-1]", "expected_output": "-1"},
     ],
     "product-of-array-except-self": [
         {"input_data": "[0, 0]", "expected_output": "[0, 0]"},
-        {"input_data": "[-1, 1, 0, -3, 3]", "expected_output": "[0, 0, 9, 0, 0]"},
+        {"input_data": "[2, 3, 4, 5]", "expected_output": "[60, 40, 30, 24]"},
     ],
     "merge-intervals": [
-        {"input_data": "[[1, 4], [4, 5]]", "expected_output": "[[1, 5]]"},
+        {"input_data": "[[1, 4], [2, 3]]", "expected_output": "[[1, 4]]"},
         {"input_data": "[[1, 4], [0, 0]]", "expected_output": "[[0, 0], [1, 4]]"},
     ],
     "non-overlapping-intervals": [
-        {"input_data": "[[1, 2], [2, 3]]", "expected_output": "0"},
+        {"input_data": "[[1, 2], [1, 3], [2, 3], [3, 4]]", "expected_output": "1"},
         {"input_data": "[[1, 100], [11, 22], [1, 11], [2, 12]]", "expected_output": "2"},
     ],
     "single-number": [
@@ -117,19 +117,19 @@ EXTRA_HIDDEN_TESTS: Dict[str, List[Dict[str, Any]]] = {
         {"input_data": "[1]", "expected_output": "0"},
     ],
     "minimum-size-subarray-sum": [
-        {"input_data": "11\n[1, 1, 1, 1, 1, 1, 1, 1]", "expected_output": "0"},
-        {"input_data": "4\n[1, 4, 4]", "expected_output": "1"},
+        {"input_data": "7\n[8]", "expected_output": "1"},
+        {"input_data": "15\n[5, 1, 3, 5, 10, 7, 4, 9, 2, 8]", "expected_output": "2"},
     ],
     "jump-game": [
-        {"input_data": "[0]", "expected_output": "true"},
-        {"input_data": "[3, 2, 1, 0, 4]", "expected_output": "false"},
+        {"input_data": "[2, 0, 0]", "expected_output": "true"},
+        {"input_data": "[1, 0, 1, 0]", "expected_output": "false"},
     ],
     "unique-paths": [
-        {"input_data": "1\n1", "expected_output": "1"},
-        {"input_data": "3\n2", "expected_output": "3"},
+        {"input_data": "2\n2", "expected_output": "2"},
+        {"input_data": "7\n3", "expected_output": "28"},
     ],
     "richest-customer-wealth": [
         {"input_data": "[[10]]", "expected_output": "10"},
-        {"input_data": "[[2, 8, 7], [7, 1, 3], [1, 9, 5]]", "expected_output": "17"},
+        {"input_data": "[[10, 20], [5, 30], [25, 10]]", "expected_output": "35"},
     ],
 }

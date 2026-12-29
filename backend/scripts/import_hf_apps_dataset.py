@@ -24,6 +24,7 @@ import concurrent.futures
 import hashlib
 import json
 import os
+import pprint
 import re
 import shutil
 import subprocess
@@ -54,9 +55,9 @@ DIFFICULTY_MAP = {
 }
 
 DIFFICULTY_QUOTAS = {
-    "Easy": 90,
-    "Medium": 120,
-    "Hard": 40,
+    "Easy": 75,
+    "Medium": 125,
+    "Hard": 50,
 }
 
 TOPIC_RULES: List[Tuple[str, Tuple[str, ...]]] = [
@@ -78,7 +79,32 @@ TOPIC_RULES: List[Tuple[str, Tuple[str, ...]]] = [
     ("Math", ("prime", "divisor", "modulo", "gcd", "lcm", "factorial", "probability", "equation", "triangle", "integer")),
 ]
 
-IMAGE_HINTS = ("<img", "see the figure", "picture below", "shown in the figure", "in the picture", "sample image")
+IMAGE_HINTS = (
+    "<img",
+    "see the figure",
+    "picture below",
+    "shown in the figure",
+    "in the picture",
+    "sample image",
+    "blue dashed",
+    "red circle",
+    "in the diagram",
+    "figure below",
+    "shown below",
+    "see figure",
+)
+AMBIGUOUS_JUDGE_HINTS = (
+    "if there are multiple",
+    "any valid",
+    "print any",
+    "any of them",
+    "in any order",
+    "special judge",
+    "absolute or relative error",
+    "relative or absolute error",
+    "multiple answers",
+    "any possible",
+)
 FORBIDDEN_SOL_TOKENS = ("os.system", "subprocess", "socket", "urllib", "requests", "random.", "time.sleep", "open(")
 
 STDIN_STARTERS: Dict[str, str] = {
@@ -205,16 +231,49 @@ def _extract_title_and_constraints(question: str, url: str, key: str) -> Tuple[s
             title = f"CodeChef {m.group(1).upper()}"
     if not title:
         title = re.sub(r"[^\w\s-]", "", first_line)[:60].strip() or f"APPS Problem {key}"
-    # Add short deterministic suffix if title came from generic URL or sentence
+    # Extract clean Constraints block without capturing Input/Output sections or cutting mid-word
     constraints = ""
-    for marker in ("-----Constraints-----", "Constraints\n", "Input\n", "-----Input-----"):
+    section_stop_markers = (
+        "-----Input-----",
+        "-----Output-----",
+        "-----Examples-----",
+        "-----Sample",
+        "-----Note-----",
+        "\nInput\n",
+        "\nOutput\n",
+        "\nExample\n",
+        "\nExamples\n",
+        "\nNote\n",
+    )
+    for marker in ("-----Constraints-----", "Constraints\n", "Constraints:\n"):
         idx = clean.find(marker)
         if idx != -1:
-            snippet = clean[idx : idx + 600].strip()
-            constraints = snippet
+            after_marker = clean[idx:]
+            end_pos = len(after_marker)
+            for stop in section_stop_markers:
+                stop_idx = after_marker.find(stop, len(marker))
+                if stop_idx != -1 and stop_idx < end_pos:
+                    end_pos = stop_idx
+            raw_block = after_marker[:end_pos].strip()
+            lines_out: List[str] = []
+            total_len = 0
+            for ln in raw_block.splitlines():
+                if total_len + len(ln) + 1 > 1200 and lines_out:
+                    break
+                lines_out.append(ln)
+                total_len += len(ln) + 1
+            constraints = "\n".join(lines_out).strip()
             break
     if not constraints:
-        constraints = "Read from standard input and write exact result to standard output.\nTime limit: 2s | Memory limit: 128 MB."
+        constraint_lines = [
+            ln.strip()
+            for ln in clean.splitlines()
+            if ln.strip() and any(tok in ln for tok in ("<=", "≤", "10^", "10^{", "10^9", "10^5"))
+        ]
+        if constraint_lines:
+            constraints = "\n".join(constraint_lines[:8])
+        else:
+            constraints = "Read from standard input and write exact result to standard output.\nTime limit: 2s | Memory limit: 128 MB."
     return title, constraints
 
 
@@ -241,7 +300,7 @@ def _select_cases(io_obj: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
         out = raw_out.replace("\r\n", "\n").replace("\r", "\n").strip()
         if not inp or not out:
             continue
-        if len(inp) > 400 or len(out) > 200:
+        if len(inp) > 4096 or len(out) > 2048:
             continue
         if "\x00" in inp or "\x00" in out:
             continue
@@ -249,20 +308,33 @@ def _select_cases(io_obj: Dict[str, Any]) -> Optional[List[Dict[str, Any]]]:
             continue
         seen.add(inp)
         dedup.append((inp, out))
-        if len(dedup) >= 6:
-            break
 
     if len(dedup) < 3:
         return None
 
-    # Sort shortest first so samples are small readable examples and hidden include larger cases
+    # Sort shortest first so 2 smallest become readable samples and hidden cases include largest valid inputs
     dedup.sort(key=lambda pair: len(pair[0]) + len(pair[1]))
+    selected_samples = dedup[:2]
+    remaining = dedup[2:]
+    if len(remaining) > 4:
+        # Pick 2 mid-sized and 2 largest valid cases for balanced stress coverage
+        mid_idx = len(remaining) // 2
+        selected_hidden = remaining[:2] + remaining[-2:] if mid_idx >= 2 else remaining[-4:]
+    else:
+        selected_hidden = remaining
+
     cases: List[Dict[str, Any]] = []
-    for idx, (inp, out) in enumerate(dedup):
+    for inp, out in selected_samples:
         cases.append({
             "input_data": inp,
             "expected_output": out,
-            "is_sample": idx < 2,
+            "is_sample": True,
+        })
+    for inp, out in selected_hidden:
+        cases.append({
+            "input_data": inp,
+            "expected_output": out,
+            "is_sample": False,
         })
     return cases
 
@@ -374,7 +446,10 @@ def _stream_candidates(
             q_text = str(obj.get("question") or "").strip()
             if len(q_text) < 120 or len(q_text) > 3500:
                 continue
-            if any(h in q_text.lower() for h in IMAGE_HINTS):
+            low_q = q_text.lower()
+            if any(h in low_q for h in IMAGE_HINTS):
+                continue
+            if any(h in low_q for h in AMBIGUOUS_JUDGE_HINTS):
                 continue
 
             io_raw = obj.get("input_output")
@@ -444,15 +519,14 @@ def _write_module(questions: List[Dict[str, Any]], output_path: Path) -> None:
         "from typing import List, Dict, Any\n\n"
         "HF_APPS_QUESTIONS: List[Dict[str, Any]] = "
     )
-    payload = json.dumps(questions, indent=2, ensure_ascii=False)
-    # Convert JSON booleans/nulls to Python literals
-    payload = (
-        payload
-        .replace(": true", ": True")
-        .replace(": false", ": False")
-        .replace(": null", ": None")
-    )
-    output_path.write_text(header + payload + "\n", encoding="utf-8")
+    payload = pprint.pformat(questions, indent=2, width=120, sort_dicts=False)
+    # Validate generated Python literal parses cleanly before writing
+    parsed = ast.literal_eval(payload)
+    if not isinstance(parsed, list) or len(parsed) != len(questions):
+        raise ValueError("Serialized HF_APPS_QUESTIONS failed AST literal validation.")
+    module_src = header + payload + "\n"
+    compile(module_src, str(output_path), "exec")
+    output_path.write_text(module_src, encoding="utf-8")
 
 
 def main() -> int:
@@ -480,67 +554,64 @@ def main() -> int:
             existing_slugs.add(q["slug"])
             existing_titles.add(q["title"].lower().strip())
 
-    # Stream balanced candidate pool across Easy/Medium/Hard (stops once all quotas met)
+    # Stream balanced candidate pool across Easy/Medium/Hard (respecting per-difficulty quotas)
     print(f"Streaming balanced candidates from {DATASET_NAME}@{DATASET_REVISION[:12]}...", flush=True)
     candidates = _stream_candidates(
         TRAIN_URL,
         "train",
-        max_per_diff={"Easy": 120, "Medium": 150, "Hard": 65},
+        max_per_diff={"Easy": 120, "Medium": 160, "Hard": 80},
         existing_slugs=existing_slugs,
         existing_titles=existing_titles,
     )
-    print(f"Collected {len(candidates)} candidate stdin/stdout problems. Validating in Docker ({args.workers} workers)...", flush=True)
-
-    # Order candidates to balance difficulties cleanly first
     by_diff: Dict[str, List[Dict[str, Any]]] = {"Easy": [], "Medium": [], "Hard": []}
     for c in candidates:
         by_diff[c["difficulty"]].append(c)
-    ordered = (
-        by_diff["Easy"]
-        + by_diff["Medium"]
-        + by_diff["Hard"]
+
+    # Top up any missing difficulty quota (especially Easy) from test.jsonl before validation
+    need_from_test = {
+        diff: max(0, (DIFFICULTY_QUOTAS[diff] * 2) - len(by_diff[diff]))
+        for diff in DIFFICULTY_QUOTAS
+    }
+    if any(v > 0 for v in need_from_test.values()):
+        print(f"Streaming additional balanced candidates from test.jsonl ({need_from_test})...", flush=True)
+        extra_cand = _stream_candidates(
+            TEST_URL,
+            "test",
+            max_per_diff=need_from_test,
+            existing_slugs=existing_slugs,
+            existing_titles=existing_titles,
+        )
+        for c in extra_cand:
+            by_diff[c["difficulty"]].append(c)
+
+    print(
+        f"Candidate diff split: Easy={len(by_diff['Easy'])}, Medium={len(by_diff['Medium'])}, Hard={len(by_diff['Hard'])}",
+        flush=True,
     )
-    print(f"Candidate diff split: Easy={len(by_diff['Easy'])}, Medium={len(by_diff['Medium'])}, Hard={len(by_diff['Hard'])}", flush=True)
 
     accepted: List[Dict[str, Any]] = []
     accepted_by_diff = {"Easy": 0, "Medium": 0, "Hard": 0}
     rejected = 0
     with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-        batch_size = max(args.workers * 4, 16)
-        idx = 0
-        while idx < len(ordered) and len(accepted) < args.target:
-            batch = ordered[idx : idx + batch_size]
-            idx += batch_size
-            for res in pool.map(_validate_in_docker, batch):
-                if res is not None:
-                    accepted.append(res)
-                    accepted_by_diff[res["difficulty"]] = accepted_by_diff.get(res["difficulty"], 0) + 1
-                    if len(accepted) >= args.target:
-                        break
-                else:
-                    rejected += 1
-            print(f"  progress: accepted={len(accepted)}/{args.target} {accepted_by_diff}, rejected={rejected}, checked={idx}", flush=True)
-
-    # If train fell short, stream additional from test.jsonl
-    if len(accepted) < args.target:
-        need = args.target - len(accepted)
-        print(f"Streaming additional candidates from test.jsonl (need {need})...", flush=True)
-        extra = _stream_candidates(
-            TEST_URL,
-            "test",
-            max_per_diff={"Easy": need, "Medium": need, "Hard": max(20, need // 3)},
-            existing_slugs=existing_slugs,
-            existing_titles=existing_titles,
-        )
-        with concurrent.futures.ThreadPoolExecutor(max_workers=args.workers) as pool:
-            for res in pool.map(_validate_in_docker, extra):
-                if res is not None:
-                    accepted.append(res)
-                    accepted_by_diff[res["difficulty"]] = accepted_by_diff.get(res["difficulty"], 0) + 1
-                    if len(accepted) >= args.target:
-                        break
-                else:
-                    rejected += 1
+        for diff_tier in ("Easy", "Medium", "Hard"):
+            quota = DIFFICULTY_QUOTAS[diff_tier]
+            pool_items = by_diff[diff_tier]
+            idx = 0
+            batch_size = max(args.workers * 4, 16)
+            while idx < len(pool_items) and accepted_by_diff[diff_tier] < quota:
+                batch = pool_items[idx : idx + batch_size]
+                idx += batch_size
+                for res in pool.map(_validate_in_docker, batch):
+                    if res is not None:
+                        if accepted_by_diff[diff_tier] < quota:
+                            accepted.append(res)
+                            accepted_by_diff[diff_tier] += 1
+                    else:
+                        rejected += 1
+                print(
+                    f"  [{diff_tier}] accepted={accepted_by_diff[diff_tier]}/{quota}, total={len(accepted)}/{args.target}, rejected={rejected}",
+                    flush=True,
+                )
 
     # Deduplicate & sort deterministically by slug
     seen = set()

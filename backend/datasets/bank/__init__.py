@@ -11,7 +11,7 @@ Automatically:
 """
 
 import re
-from typing import List, Dict, Any
+from typing import List, Dict, Any, Optional
 
 from .arrays import QUESTIONS as ARRAYS_QUESTIONS
 from .strings import QUESTIONS as STRINGS_QUESTIONS
@@ -257,3 +257,26 @@ def get_bank_summary() -> Dict[str, Any]:
         "sample_test_cases": sample_test_cases,
         "hidden_test_cases": hidden_test_cases,
     }
+
+
+_ATTRIBUTION_INDEX: Optional[Dict[str, Dict[str, Any]]] = None
+
+
+def get_question_attribution(slug: str) -> Optional[Dict[str, Any]]:
+    """Return preserved third-party dataset attribution metadata for a question slug, if any."""
+    global _ATTRIBUTION_INDEX
+    if _ATTRIBUTION_INDEX is None:
+        idx: Dict[str, Dict[str, Any]] = {}
+        for q in HF_APPS_QUESTIONS:
+            src_ds = q.get("source_dataset")
+            if src_ds:
+                idx[q["slug"]] = {
+                    "source_dataset": src_ds,
+                    "source_revision": q.get("source_revision"),
+                    "source_split": q.get("source_split"),
+                    "source_url": q.get("source_url") or None,
+                    "license": "MIT",
+                    "citation": "Hendrycks et al., APPS (NeurIPS 2021)",
+                }
+        _ATTRIBUTION_INDEX = idx
+    return _ATTRIBUTION_INDEX.get(slug)

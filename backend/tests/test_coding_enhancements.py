@@ -1,5 +1,10 @@
 import re
+import shutil
+import subprocess
+import tempfile
 import uuid
+from pathlib import Path
+from types import SimpleNamespace
 import pytest
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,12 +12,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.db.models.coding import CodingQuestion, CodingTestCase, CodingSubmission, CodingResult
 from app.modules.coding.schemas import ALLOWED_LANGUAGES
 from app.modules.coding.services.evaluation_service import (
+    JAVA_RUNNER_TEMPLATE,
+    _execute_prepared_test_case,
     _extract_cpp_solution_method,
     _extract_memory_marker,
     _wrap_cpp_with_runner,
     outputs_match,
 )
-from datasets.bank import get_all_questions, get_bank_summary
+from app.modules.coding.services.sandbox_runner import CodeExecutionResult
+from datasets.bank import get_all_questions, get_bank_summary, get_question_attribution
 
 pytestmark = pytest.mark.asyncio
 
@@ -26,9 +34,18 @@ def test_bank_integrity_and_enhancements():
 
     hf_items = [q for q in questions if q.get("source_dataset") == "codeparrot/apps"]
     assert len(hf_items) == 250
+    hf_diffs = {d: sum(1 for q in hf_items if q["difficulty"] == d) for d in ("Easy", "Medium", "Hard")}
+    assert hf_diffs["Easy"] > 0 and hf_diffs["Medium"] > 0 and hf_diffs["Hard"] > 0, f"Unbalanced HF diffs: {hf_diffs}"
     for q in hf_items:
         assert q.get("source_revision") == "21e74ddf8de1a21436da12e3e653065c5213e9d1"
         assert "solution" not in q and "solutions" not in q, f"Reference solution leaked in {q['slug']}"
+        low_desc = q["description"].lower()
+        assert not any(
+            m in low_desc
+            for m in ("if there are multiple", "print any", "any valid", "any of them", "in any order", "special judge")
+        ), f"Ambiguous multi-answer problem in {q['slug']}"
+        attr = get_question_attribution(q["slug"])
+        assert attr is not None and attr["license"] == "MIT" and attr["source_dataset"] == "codeparrot/apps"
 
     for q in questions:
         sc = q["starter_code"]
@@ -51,7 +68,29 @@ def test_bank_integrity_and_enhancements():
     assert tc_counts["Intervals"] >= 8
     assert tc_counts["Bit Manipulation"] >= 10
     assert tc_counts["Sliding Window"] >= 10
-    assert summary["total_test_cases"] >= 2394
+    assert summary["total_test_cases"] == 2410
+    assert any(len(tc["input_data"]) > 400 for q in hf_items for tc in q["test_cases"])
+
+    # Verify zero duplicate/skipped inputs in EXTRA_HIDDEN_TESTS against base 222 questions
+    from datasets.bank import (
+        ARRAYS_QUESTIONS, STRINGS_QUESTIONS, HASH_TABLE_QUESTIONS, LINKED_LIST_QUESTIONS,
+        STACK_QUEUE_QUESTIONS, BINARY_SEARCH_QUESTIONS, TREE_QUESTIONS, HEAP_QUESTIONS,
+        GRAPH_QUESTIONS, DP_QUESTIONS, BACKTRACKING_QUESTIONS, GREEDY_QUESTIONS,
+        MATH_BIT_MATRIX_QUESTIONS, EXTRA_HIDDEN_TESTS,
+    )
+    base_by_slug = {}
+    for mod in (
+        ARRAYS_QUESTIONS, STRINGS_QUESTIONS, HASH_TABLE_QUESTIONS, LINKED_LIST_QUESTIONS,
+        STACK_QUEUE_QUESTIONS, BINARY_SEARCH_QUESTIONS, TREE_QUESTIONS, HEAP_QUESTIONS,
+        GRAPH_QUESTIONS, DP_QUESTIONS, BACKTRACKING_QUESTIONS, GREEDY_QUESTIONS,
+        MATH_BIT_MATRIX_QUESTIONS,
+    ):
+        for bq in mod:
+            base_by_slug[bq["slug"]] = {tc["input_data"].strip() for tc in bq["test_cases"]}
+    for slug, extras in EXTRA_HIDDEN_TESTS.items():
+        assert slug in base_by_slug, f"Unknown slug in EXTRA_HIDDEN_TESTS: {slug}"
+        for tc in extras:
+            assert tc["input_data"].strip() not in base_by_slug[slug], f"Duplicate hidden test input in {slug}: {tc['input_data']}"
 
 
 def test_cpp_runner_wrapper_handles_solution_and_main():
@@ -89,6 +128,97 @@ def test_memory_marker_extraction_and_float_matching():
     assert outputs_match("5.0", "5")
     assert outputs_match("true", "True")
     assert outputs_match("[0,1]", "[0, 1]")
+    assert outputs_match("[1.0, 5.5, 4.666666666666667, 6.0]", "[1.0, 5.5, 4.66667, 6.0]")
+    assert outputs_match("[[1.0, 2.33333333], [3.5]]", "[[1.0, 2.33333], [3.5]]")
+    assert outputs_match('{"avg": 4.6666667}', '{"avg": 4.66667}')
+    assert not outputs_match("1", "true")
+    assert not outputs_match("[1.0, 2.0]", "[1.0]")
+
+
+async def test_cgroup_memory_peak_preserved_on_passed_and_wrong_answer(tmp_path: Path):
+    """DEF-01: Ensure cgroup memory.peak (__IR_PEAK_MEM_KB__) is retained on Passed and Wrong Answer."""
+    class _StubRunner:
+        def __init__(self, stdout_val: str):
+            self.stdout_val = stdout_val
+        async def run(self, request):
+            return CodeExecutionResult(
+                returncode=0,
+                stdout=self.stdout_val,
+                stderr="\n__IR_PEAK_MEM_KB__:24576.0\n",
+                timed_out=False,
+                output_limit_exceeded=False,
+                oom_killed=False,
+                elapsed_ms=14.2,
+                engine_used="docker",
+                container_id="cid_mem_test",
+            )
+
+    for stdout_val, expected_verdict in [("42", "Passed"), ("99", "Wrong Answer")]:
+        preflight = SimpleNamespace(language="python", eval_root=tmp_path, build_dir=tmp_path, runner=_StubRunner(stdout_val))
+        session = SimpleNamespace(preflight=preflight, compile_error=None, exec_cmd=["python3", "runner.py"], host_env=None, memory_marker=None)
+        res = await _execute_prepared_test_case(
+            session=session,
+            input_data="1",
+            expected_output="42",
+            is_sample=True,
+            time_limit_sec=2.0,
+        )
+        assert res["verdict"] == expected_verdict
+        assert res["memory_kb"] == 24576.0
+        assert res["_memory_kb"] == 24576.0
+
+
+def test_java_runner_parses_complex_types():
+    """DEF-03: Verify JAVA_RUNNER_TEMPLATE handles Integer[], char[][], double[], List<List<Integer>>, List<String>."""
+    if not shutil.which("javac") or not shutil.which("java"):
+        pytest.skip("Java JDK not installed on host.")
+    sol_java = """
+import java.util.*;
+public class Solution {
+    public String verify(Integer[] tree, char[][] board, double[] nums, List<List<Integer>> edges, List<String> words) {
+        return (tree[0] + tree.length) + ":" + (tree[1] == null) + ":" + board[0][1] + ":" + nums[1] + ":" + edges.get(1).get(1) + ":" + words.get(1);
+    }
+}
+"""
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td)
+        (p / "Solution.java").write_text(sol_java, encoding="utf-8")
+        (p / "Runner.java").write_text(JAVA_RUNNER_TEMPLATE, encoding="utf-8")
+        comp = subprocess.run(["javac", "-d", td, str(p / "Solution.java"), str(p / "Runner.java")], capture_output=True, text=True, check=False)
+        assert comp.returncode == 0, comp.stderr
+        inp = '[3, None, 9]\n[["X", "O"], ["O", "X"]]\n[1.5, 2.75]\n[[0, 1], [2, 3]]\n["cat", "bat"]'
+        run = subprocess.run(["java", "-cp", td, "Runner"], input=inp, capture_output=True, text=True, check=False)
+        assert run.returncode == 0, run.stderr
+        assert run.stdout.strip() == "6:true:O:2.75:3:bat"
+
+
+async def test_question_detail_exposes_apps_attribution_without_db_migration(
+    async_client: AsyncClient,
+    db_session: AsyncSession,
+):
+    """DEF-06: Verify APPS source attribution is exposed on QuestionDetailOut via bank index."""
+    hf_sample = next(q for q in get_all_questions() if q.get("source_dataset") == "codeparrot/apps")
+    q_db = CodingQuestion(
+        id=uuid.uuid4(),
+        title=hf_sample["title"],
+        slug=hf_sample["slug"],
+        description=hf_sample["description"],
+        difficulty=hf_sample["difficulty"],
+        topic=hf_sample["topic"],
+        constraints=hf_sample["constraints"],
+        hints=hf_sample["hints"],
+        starter_code=hf_sample["starter_code"],
+    )
+    db_session.add(q_db)
+    await db_session.commit()
+
+    resp = await async_client.get(f"/api/v1/coding/questions/{hf_sample['slug']}")
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["source_attribution"] is not None
+    assert body["source_attribution"]["source_dataset"] == "codeparrot/apps"
+    assert body["source_attribution"]["license"] == "MIT"
+    assert body["source_attribution"]["source_revision"] == "21e74ddf8de1a21436da12e3e653065c5213e9d1"
 
 
 async def test_server_side_submission_filtering_and_accuracy_metrics(
@@ -164,7 +294,7 @@ async def test_seed_500_questions_idempotent(db_session: AsyncSession):
 
     s1 = await seed_questions_to_session(db_session)
     assert s1["total_questions"] == 500
-    assert s1["total_test_cases"] == 2394
+    assert s1["total_test_cases"] == 2410
 
     # Re-seeding is strictly idempotent (0 new questions, 0 new test cases)
     s2 = await seed_questions_to_session(db_session)

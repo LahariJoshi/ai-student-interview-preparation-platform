@@ -98,7 +98,7 @@ export default function MetricCards({ data, isLoading }: MetricCardsProps) {
           <div className="text-3xl sm:text-4xl font-extrabold tracking-tight text-[#202B38]">
             {data.codingSolved}
             <span className="text-sm font-normal text-[#8993A0] ml-1.5">
-              / {data.codingTotal || 25}
+              / {data.codingTotal > 0 ? data.codingTotal : "—"}
             </span>
           </div>
         </div>

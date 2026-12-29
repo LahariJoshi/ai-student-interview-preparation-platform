@@ -7,6 +7,7 @@ import anyio
 import io
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -187,6 +188,22 @@ def sanitize_traceback(tb_str: str) -> str:
     return scrubbed.strip()
 
 
+def _json_values_match(a: Any, b: Any, tol: float = 1e-5) -> bool:
+    """Recursively compare parsed JSON values with float tolerance (excluding booleans)."""
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    if isinstance(a, (int, float)) and isinstance(b, (int, float)):
+        fa, fb = float(a), float(b)
+        if math.isfinite(fa) and math.isfinite(fb):
+            return abs(fa - fb) <= tol
+        return fa == fb
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(_json_values_match(x, y, tol) for x, y in zip(a, b))
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(_json_values_match(a[k], b[k], tol) for k in a)
+    return a == b
+
+
 def outputs_match(actual: str, expected: str) -> bool:
     """
     Compare actual output against expected output with normalization for whitespace,
@@ -202,19 +219,11 @@ def outputs_match(actual: str, expected: str) -> bool:
     if norm_actual.lower() == norm_expected.lower():
         return True
 
-    # Attempt JSON-parsed equivalence (handles [0, 1] vs [0,1] or dict key orders)
+    # Attempt JSON-parsed equivalence (handles [0, 1] vs [0,1], dict key orders, and float tolerances)
     try:
         a = json.loads(norm_actual)
         b = json.loads(norm_expected)
-        if a == b:
-            return True
-        if (
-            isinstance(a, (int, float))
-            and not isinstance(a, bool)
-            and isinstance(b, (int, float))
-            and not isinstance(b, bool)
-            and abs(float(a) - float(b)) <= 1e-5
-        ):
+        if _json_values_match(a, b):
             return True
     except Exception:
         pass
@@ -2089,7 +2098,7 @@ async def _execute_prepared_test_case(
         "passed": passed,
         "verdict": "Passed" if passed else "Wrong Answer",
         "execution_time_ms": res.elapsed_ms,
-        "memory_kb": measured_memory_kb,
+        "memory_kb": measured_mem_kb,
         "actual_output": res.stdout.strip() if is_sample else None,
         "expected_output": expected_output if is_sample else None,
         "input_data": input_data if is_sample else None,
@@ -2299,7 +2308,8 @@ public class Runner {
             }
 
             Class<?>[] paramTypes = targetMethod.getParameterTypes();
-            Object[] parsedArgs = parseArgs(rawInput, paramTypes);
+            Type[] genericParamTypes = targetMethod.getGenericParameterTypes();
+            Object[] parsedArgs = parseArgs(rawInput, paramTypes, genericParamTypes);
             Object result = targetMethod.invoke(solInstance, parsedArgs);
 
             if (targetMethod.getReturnType().equals(Void.TYPE)) {
@@ -2325,12 +2335,13 @@ public class Runner {
         }
     }
 
-    private static Object[] parseArgs(String input, Class<?>[] types) {
+    private static Object[] parseArgs(String input, Class<?>[] types, Type[] genericTypes) {
         List<String> rawTokens = splitArguments(input, types.length);
         Object[] args = new Object[types.length];
         for (int i = 0; i < types.length; i++) {
             String token = i < rawTokens.size() ? rawTokens.get(i).trim() : "";
-            args[i] = parseSingleArg(token, types[i]);
+            Type genType = (genericTypes != null && i < genericTypes.length) ? genericTypes[i] : types[i];
+            args[i] = parseSingleArg(token, types[i], genType);
         }
         return args;
     }
@@ -2349,12 +2360,28 @@ public class Runner {
         }
 
         int depth = 0;
+        boolean inStr = false;
+        char quote = 0;
         StringBuilder current = new StringBuilder();
         for (int i = 0; i < input.length(); i++) {
             char c = input.charAt(i);
-            if (c == '[' || c == '{' || c == '(') depth++;
-            else if (c == ']' || c == '}' || c == ')') depth--;
-            else if (c == ',' && depth == 0 && result.size() < count - 1) {
+            if (inStr) {
+                current.append(c);
+                if (c == '\\' && i + 1 < input.length()) {
+                    current.append(input.charAt(++i));
+                } else if (c == quote) {
+                    inStr = false;
+                }
+                continue;
+            }
+            if (c == '"' || c == '\'') {
+                inStr = true;
+                quote = c;
+            } else if (c == '[' || c == '{' || c == '(') {
+                depth++;
+            } else if (c == ']' || c == '}' || c == ')') {
+                depth--;
+            } else if (c == ',' && depth == 0 && result.size() < count - 1) {
                 result.add(current.toString().trim());
                 current = new StringBuilder();
                 continue;
@@ -2365,99 +2392,196 @@ public class Runner {
         return result;
     }
 
-    private static Object parseSingleArg(String s, Class<?> type) {
+    private static String stripBrackets(String s) {
+        String t = s.trim();
+        if (t.length() >= 2 && t.startsWith("[") && t.endsWith("]")) {
+            return t.substring(1, t.length() - 1).trim();
+        }
+        return t;
+    }
+
+    private static String unquote(String s) {
+        String t = s.trim();
+        if (t.length() >= 2 && ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("'") && t.endsWith("'")))) {
+            StringBuilder out = new StringBuilder();
+            for (int i = 1; i + 1 < t.length(); i++) {
+                char c = t.charAt(i);
+                if (c == '\\' && i + 2 < t.length()) {
+                    char nxt = t.charAt(++i);
+                    if (nxt == 'n') out.append('\n');
+                    else if (nxt == 't') out.append('\t');
+                    else if (nxt == 'r') out.append('\r');
+                    else out.append(nxt);
+                } else {
+                    out.append(c);
+                }
+            }
+            return out.toString();
+        }
+        return t;
+    }
+
+    private static List<String> splitTopLevel(String inner) {
+        List<String> parts = new ArrayList<>();
+        String trimmed = inner.trim();
+        if (trimmed.isEmpty()) return parts;
+        int depth = 0;
+        boolean inStr = false;
+        char quote = 0;
+        StringBuilder cur = new StringBuilder();
+        for (int i = 0; i < trimmed.length(); i++) {
+            char c = trimmed.charAt(i);
+            if (inStr) {
+                cur.append(c);
+                if (c == '\\' && i + 1 < trimmed.length()) {
+                    cur.append(trimmed.charAt(++i));
+                } else if (c == quote) {
+                    inStr = false;
+                }
+            } else {
+                if (c == '"' || c == '\'') {
+                    inStr = true;
+                    quote = c;
+                    cur.append(c);
+                } else if (c == '[' || c == '{' || c == '(') {
+                    depth++;
+                    cur.append(c);
+                } else if (c == ']' || c == '}' || c == ')') {
+                    depth--;
+                    cur.append(c);
+                } else if (c == ',' && depth == 0) {
+                    String tok = cur.toString().trim();
+                    if (!tok.isEmpty()) parts.add(tok);
+                    cur.setLength(0);
+                } else {
+                    cur.append(c);
+                }
+            }
+        }
+        String tail = cur.toString().trim();
+        if (!tail.isEmpty()) parts.add(tail);
+        return parts;
+    }
+
+    private static Object parseSingleArg(String s, Class<?> type, Type genericType) {
         s = s.trim();
         if (type == int.class || type == Integer.class) return Integer.parseInt(s);
         if (type == long.class || type == Long.class) return Long.parseLong(s);
         if (type == double.class || type == Double.class) return Double.parseDouble(s);
         if (type == boolean.class || type == Boolean.class) return Boolean.parseBoolean(s.toLowerCase());
-        if (type == String.class) {
-            if (s.startsWith("\"") && s.endsWith("\"") && s.length() >= 2) {
-                return s.substring(1, s.length() - 1);
-            }
-            return s;
-        }
+        if (type == String.class) return unquote(s);
         if (type == char.class || type == Character.class) {
-            if (s.startsWith("'") && s.endsWith("'") && s.length() >= 2) return s.charAt(1);
-            return s.length() > 0 ? s.charAt(0) : ' ';
+            String u = unquote(s);
+            return u.length() > 0 ? u.charAt(0) : ' ';
         }
-        if (type == int[].class) {
-            return parseIntArray(s);
-        }
-        if (type == int[][].class) {
-            return parseInt2DArray(s);
-        }
-        if (type == String[].class) {
-            return parseStringArray(s);
-        }
-        if (type == char[].class) {
-            return parseCharArray(s);
-        }
-        if (List.class.isAssignableFrom(type)) {
-            return parseList(s);
-        }
+        if (type == int[].class) return parseIntArray(s);
+        if (type == Integer[].class) return parseIntegerArray(s);
+        if (type == double[].class) return parseDoubleArray(s);
+        if (type == int[][].class) return parseInt2DArray(s);
+        if (type == String[].class) return parseStringArray(s);
+        if (type == char[].class) return parseCharArray(s);
+        if (type == char[][].class) return parseChar2DArray(s);
+        if (List.class.isAssignableFrom(type)) return parseList(s, genericType);
         return s;
     }
 
     private static int[] parseIntArray(String s) {
-        s = s.trim();
-        if (s.startsWith("[") && s.endsWith("]")) s = s.substring(1, s.length() - 1);
-        if (s.trim().isEmpty()) return new int[0];
-        String[] parts = s.split(",");
-        int[] res = new int[parts.length];
-        for (int i = 0; i < parts.length; i++) res[i] = Integer.parseInt(parts[i].trim());
+        List<String> parts = splitTopLevel(stripBrackets(s));
+        int[] res = new int[parts.size()];
+        for (int i = 0; i < parts.size(); i++) res[i] = Integer.parseInt(parts.get(i).trim());
+        return res;
+    }
+
+    private static Integer[] parseIntegerArray(String s) {
+        List<String> parts = splitTopLevel(stripBrackets(s));
+        Integer[] res = new Integer[parts.size()];
+        for (int i = 0; i < parts.size(); i++) {
+            String p = parts.get(i).trim();
+            if (p.equalsIgnoreCase("null") || p.equalsIgnoreCase("none")) {
+                res[i] = null;
+            } else {
+                res[i] = Integer.valueOf(p);
+            }
+        }
+        return res;
+    }
+
+    private static double[] parseDoubleArray(String s) {
+        List<String> parts = splitTopLevel(stripBrackets(s));
+        double[] res = new double[parts.size()];
+        for (int i = 0; i < parts.size(); i++) res[i] = Double.parseDouble(parts.get(i).trim());
         return res;
     }
 
     private static int[][] parseInt2DArray(String s) {
-        s = s.trim();
-        if (s.startsWith("[") && s.endsWith("]")) s = s.substring(1, s.length() - 1).trim();
-        List<int[]> list = new ArrayList<>();
-        Matcher m = Pattern.compile("\\[([^\\]]*)\\]").matcher(s);
-        while (m.find()) {
-            list.add(parseIntArray("[" + m.group(1) + "]"));
+        List<String> rows = splitTopLevel(stripBrackets(s));
+        int[][] res = new int[rows.size()][];
+        for (int i = 0; i < rows.size(); i++) {
+            res[i] = parseIntArray(rows.get(i));
         }
-        return list.toArray(new int[list.size()][]);
+        return res;
     }
 
     private static String[] parseStringArray(String s) {
-        s = s.trim();
-        if (s.startsWith("[") && s.endsWith("]")) s = s.substring(1, s.length() - 1);
-        if (s.trim().isEmpty()) return new String[0];
-        String[] parts = s.split(",");
-        String[] res = new String[parts.length];
-        for (int i = 0; i < parts.length; i++) {
-            String p = parts[i].trim();
-            if (p.startsWith("\"") && p.endsWith("\"") && p.length() >= 2) p = p.substring(1, p.length() - 1);
-            res[i] = p;
+        List<String> parts = splitTopLevel(stripBrackets(s));
+        String[] res = new String[parts.size()];
+        for (int i = 0; i < parts.size(); i++) {
+            res[i] = unquote(parts.get(i));
         }
         return res;
     }
 
     private static char[] parseCharArray(String s) {
-        s = s.trim();
-        if (s.startsWith("[") && s.endsWith("]")) s = s.substring(1, s.length() - 1);
-        if (s.trim().isEmpty()) return new char[0];
-        String[] parts = s.split(",");
-        char[] res = new char[parts.length];
-        for (int i = 0; i < parts.length; i++) {
-            String p = parts[i].trim();
-            if (p.startsWith("'") && p.endsWith("'") && p.length() >= 2) p = p.substring(1, p.length() - 1);
+        List<String> parts = splitTopLevel(stripBrackets(s));
+        char[] res = new char[parts.size()];
+        for (int i = 0; i < parts.size(); i++) {
+            String p = unquote(parts.get(i));
             res[i] = p.length() > 0 ? p.charAt(0) : ' ';
         }
         return res;
     }
 
-    private static List<Object> parseList(String s) {
-        s = s.trim();
-        if (s.startsWith("[") && s.endsWith("]")) s = s.substring(1, s.length() - 1);
+    private static char[][] parseChar2DArray(String s) {
+        List<String> rows = splitTopLevel(stripBrackets(s));
+        char[][] res = new char[rows.size()][];
+        for (int i = 0; i < rows.size(); i++) {
+            res[i] = parseCharArray(rows.get(i));
+        }
+        return res;
+    }
+
+    private static Object parseListElement(String token, Type elemType) {
+        String t = token.trim();
+        if (elemType instanceof ParameterizedType) {
+            Type raw = ((ParameterizedType) elemType).getRawType();
+            if (raw instanceof Class<?> && List.class.isAssignableFrom((Class<?>) raw)) {
+                return parseList(t, elemType);
+            }
+        }
+        if (elemType == String.class) return unquote(t);
+        if (elemType == Integer.class) return (t.equalsIgnoreCase("null") || t.equalsIgnoreCase("none")) ? null : Integer.valueOf(t);
+        if (elemType == Long.class) return (t.equalsIgnoreCase("null") || t.equalsIgnoreCase("none")) ? null : Long.valueOf(t);
+        if (elemType == Double.class) return (t.equalsIgnoreCase("null") || t.equalsIgnoreCase("none")) ? null : Double.valueOf(t);
+        if (elemType == Boolean.class) return Boolean.valueOf(t.toLowerCase());
+        if ((t.startsWith("\"") && t.endsWith("\"")) || (t.startsWith("'") && t.endsWith("'"))) {
+            return unquote(t);
+        }
+        try { return Integer.parseInt(t); }
+        catch (Exception e) { return t; }
+    }
+
+    private static List<Object> parseList(String s, Type genericType) {
+        List<String> parts = splitTopLevel(stripBrackets(s));
         List<Object> list = new ArrayList<>();
-        if (s.trim().isEmpty()) return list;
-        String[] parts = s.split(",");
+        Type elemType = Object.class;
+        if (genericType instanceof ParameterizedType) {
+            Type[] typeArgs = ((ParameterizedType) genericType).getActualTypeArguments();
+            if (typeArgs != null && typeArgs.length > 0) {
+                elemType = typeArgs[0];
+            }
+        }
         for (String p : parts) {
-            p = p.trim();
-            try { list.add(Integer.parseInt(p)); }
-            catch (Exception e) { list.add(p); }
+            list.add(parseListElement(p, elemType));
         }
         return list;
     }

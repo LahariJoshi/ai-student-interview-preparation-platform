@@ -255,6 +255,26 @@ export default function QuestionDetails({ question }: QuestionDetailsProps) {
           </div>
         )}
       </div>
+
+      {question.source_attribution && (
+        <div className="px-5 py-2.5 border-t border-[#E5E9EF] bg-[#F8F9FA] text-[11px] text-[#8993A0] flex flex-wrap items-center justify-between gap-2">
+          <span>
+            Dataset: <strong className="text-[#202B38]">{question.source_attribution.source_dataset}</strong> ({question.source_attribution.license})
+            {question.source_attribution.citation ? ` • ${question.source_attribution.citation}` : ""}
+          </span>
+          {question.source_attribution.source_url &&
+            /^https?:\/\//i.test(question.source_attribution.source_url) && (
+              <a
+                href={question.source_attribution.source_url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="text-[#123E63] hover:underline font-semibold"
+              >
+                Original Problem Source
+              </a>
+            )}
+        </div>
+      )}
     </div>
   );
 }

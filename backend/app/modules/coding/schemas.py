@@ -163,6 +163,15 @@ class QuestionListOut(BaseModel):
     questions: List[QuestionListItemOut]
 
 
+class QuestionSourceAttributionOut(BaseModel):
+    source_dataset: str
+    source_revision: Optional[str] = None
+    source_split: Optional[str] = None
+    source_url: Optional[str] = None
+    license: str = "MIT"
+    citation: Optional[str] = None
+
+
 class QuestionDetailOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -177,6 +186,7 @@ class QuestionDetailOut(BaseModel):
     starter_code: Dict[str, str] = Field(default_factory=dict)
     sample_test_cases: List[TestCaseSampleOut] = Field(default_factory=list)
     is_solved: Optional[bool] = None
+    source_attribution: Optional[QuestionSourceAttributionOut] = None
     created_at: datetime
     updated_at: datetime
 

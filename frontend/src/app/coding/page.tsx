@@ -1,16 +1,28 @@
 "use client";
 
-import React, { useState, Suspense } from "react";
-import { useRouter } from "next/navigation";
+import React, { useState, useEffect, Suspense } from "react";
+import { useRouter, useSearchParams } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
 import QuestionList from "@/components/coding/QuestionList";
 import CodingProgress from "@/components/coding/CodingProgress";
-import { Code2, BarChart2, BookOpen, Sparkles } from "lucide-react";
+import { Code2, BarChart2, BookOpen } from "lucide-react";
 
-export default function CodingPage() {
+function CodingPageContent() {
   const { user, isLoading } = useAuth();
   const router = useRouter();
+  const searchParams = useSearchParams();
   const [activeTab, setActiveTab] = useState<"problems" | "progress">("problems");
+
+  const topicParam = searchParams.get("topic");
+  const difficultyParam = searchParams.get("difficulty");
+  const searchParam = searchParams.get("search");
+  const statusParam = searchParams.get("status");
+
+  useEffect(() => {
+    if (topicParam || difficultyParam || searchParam || statusParam) {
+      setActiveTab("problems");
+    }
+  }, [topicParam, difficultyParam, searchParam, statusParam]);
 
   if (isLoading) {
     return (
@@ -72,18 +84,24 @@ export default function CodingPage() {
 
       {/* Main Tab Content */}
       {activeTab === "problems" ? (
-        <Suspense
-          fallback={
-            <div className="py-16 text-center text-[#8993A0] text-xs font-semibold">
-              Loading problem bank...
-            </div>
-          }
-        >
-          <QuestionList />
-        </Suspense>
+        <QuestionList />
       ) : (
         <CodingProgress />
       )}
     </div>
+  );
+}
+
+export default function CodingPage() {
+  return (
+    <Suspense
+      fallback={
+        <div className="py-16 text-center text-[#8993A0] text-xs font-semibold">
+          Loading coding sandbox...
+        </div>
+      }
+    >
+      <CodingPageContent />
+    </Suspense>
   );
 }

@@ -64,6 +64,47 @@ const SUPPORTED_LANGUAGES: LanguageOption[] = [
   },
 ];
 
+const escapeHtml = (str: string) =>
+  str
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;");
+
+export function highlightCode(source: string, lang: string): string {
+  const escaped = escapeHtml(source);
+  const kwSets: Record<string, string[]> = {
+    python: ["def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or", "import", "from", "as", "pass", "break", "continue", "None", "True", "False", "lambda", "try", "except", "finally", "with", "yield", "is"],
+    javascript: ["function", "const", "let", "var", "return", "if", "else", "for", "while", "of", "in", "new", "class", "extends", "true", "false", "null", "undefined", "break", "continue", "try", "catch", "finally", "async", "await", "typeof"],
+    typescript: ["function", "const", "let", "var", "return", "if", "else", "for", "while", "of", "in", "new", "class", "extends", "interface", "type", "true", "false", "null", "undefined", "break", "continue", "try", "catch", "finally", "async", "await", "number", "string", "boolean", "void", "any"],
+    java: ["public", "private", "protected", "class", "static", "void", "int", "long", "double", "float", "boolean", "char", "String", "return", "if", "else", "for", "while", "new", "true", "false", "null", "import", "break", "continue", "try", "catch", "final", "this"],
+    cpp: ["class", "public", "private", "protected", "struct", "using", "namespace", "std", "int", "long", "double", "float", "bool", "char", "string", "vector", "auto", "const", "void", "return", "if", "else", "for", "while", "true", "false", "nullptr", "include", "break", "continue"],
+  };
+  const kws = new Set(kwSets[lang] || kwSets.python);
+  const commentSource = lang === "python" ? "#[^\\n]*" : "\\/\\/[^\\n]*";
+  const stringSource = "(?:&quot;.*?&quot;|\"(?:\\\\.|[^\"\\\\])*\"|'(?:\\\\.|[^'\\\\])*'|`(?:\\\\.|[^`\\\\])*`)";
+  const numberSource = "\\b\\d+(?:\\.\\d+)?\\b";
+  const identSource = "\\b[A-Za-z_][A-Za-z0-9_]*\\b";
+  const tokenRe = new RegExp(
+    `(${stringSource})|(${commentSource})|(${numberSource})|(${identSource})`,
+    "g"
+  );
+  return escaped.replace(tokenRe, (_full, strMatch, commentMatch, numMatch, identMatch) => {
+    if (strMatch !== undefined) {
+      return `<span class="text-[#98C379]">${strMatch}</span>`;
+    }
+    if (commentMatch !== undefined) {
+      return `<span class="text-[#6A8BA6] italic">${commentMatch}</span>`;
+    }
+    if (numMatch !== undefined) {
+      return `<span class="text-[#F5A623]">${numMatch}</span>`;
+    }
+    if (identMatch !== undefined && kws.has(identMatch)) {
+      return `<span class="text-[#61AFEF] font-semibold">${identMatch}</span>`;
+    }
+    return _full;
+  });
+}
+
 export default function CodeEditor({
   questionId,
   starterCodeMap = {},
@@ -150,12 +191,12 @@ export default function CodeEditor({
   }, [questionId, selectedLanguage, starterCodeMap]);
 
   useEffect(() => {
-    if (!questionId || !code) return;
+    if (!questionId) return;
     const starter = getStarterForLang(selectedLanguage);
     const timer = window.setTimeout(() => {
       try {
         const key = getDraftKey(questionId, selectedLanguage);
-        if (code === starter) {
+        if (!code || code === starter) {
           window.localStorage.removeItem(key);
           setDraftSavedAt(null);
         } else {
@@ -182,42 +223,6 @@ export default function CodeEditor({
         highlightRef.current.scrollLeft = textareaRef.current.scrollLeft;
       }
     }
-  };
-
-  const escapeHtml = (str: string) =>
-    str
-      .replace(/&/g, "&amp;")
-      .replace(/</g, "&lt;")
-      .replace(/>/g, "&gt;");
-
-  const highlightCode = (source: string, lang: string): string => {
-    const escaped = escapeHtml(source);
-    const kwSets: Record<string, string[]> = {
-      python: ["def", "class", "return", "if", "elif", "else", "for", "while", "in", "not", "and", "or", "import", "from", "as", "pass", "break", "continue", "None", "True", "False", "lambda", "try", "except", "finally", "with", "yield", "is"],
-      javascript: ["function", "const", "let", "var", "return", "if", "else", "for", "while", "of", "in", "new", "class", "extends", "true", "false", "null", "undefined", "break", "continue", "try", "catch", "finally", "async", "await", "typeof"],
-      typescript: ["function", "const", "let", "var", "return", "if", "else", "for", "while", "of", "in", "new", "class", "extends", "interface", "type", "true", "false", "null", "undefined", "break", "continue", "try", "catch", "finally", "async", "await", "number", "string", "boolean", "void", "any"],
-      java: ["public", "private", "protected", "class", "static", "void", "int", "long", "double", "float", "boolean", "char", "String", "return", "if", "else", "for", "while", "new", "true", "false", "null", "import", "break", "continue", "try", "catch", "final", "this"],
-      cpp: ["class", "public", "private", "protected", "struct", "using", "namespace", "std", "int", "long", "double", "float", "bool", "char", "string", "vector", "auto", "const", "void", "return", "if", "else", "for", "while", "true", "false", "nullptr", "include", "break", "continue"],
-    };
-    const kws = new Set(kwSets[lang] || kwSets.python);
-    const commentRe = lang === "python" ? /(#.*$)/gm : /(\/\/.*$)/gm;
-    const tokens: string[] = [];
-    const stash = (html: string) => {
-      const idx = tokens.push(html) - 1;
-      return `\u0000${idx}\u0000`;
-    };
-    let out = escaped.replace(commentRe, (m) => stash(`<span class="text-[#6A8BA6] italic">${m}</span>`));
-    out = out.replace(/(&quot;.*?&quot;|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')/g, (m) =>
-      stash(`<span class="text-[#98C379]">${m}</span>`)
-    );
-    out = out.replace(/\b(\d+(?:\.\d+)?)\b/g, (m) => stash(`<span class="text-[#F5A623]">${m}</span>`));
-    out = out.replace(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g, (m) => {
-      if (kws.has(m)) {
-        return `<span class="text-[#61AFEF] font-semibold">${m}</span>`;
-      }
-      return m;
-    });
-    return out.replace(/\u0000(\d+)\u0000/g, (_, idx) => tokens[Number(idx)] || "");
   };
 
   const triggerRun = () => {
