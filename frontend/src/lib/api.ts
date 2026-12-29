@@ -10,9 +10,33 @@ export class ApiError extends Error {
   }
 }
 
+const LOOPBACK_HOSTS = new Set(["localhost", "127.0.0.1"]);
+
+/**
+ * Resolve the backend API base URL, aligning local loopback hostnames
+ * (`localhost` vs `127.0.0.1`) with the active browser origin so SameSite=Lax
+ * HTTP-only auth cookies remain same-site in local development.
+ */
 export function getApiBaseUrl(): string {
-  if (process.env.NEXT_PUBLIC_API_URL) {
-    return process.env.NEXT_PUBLIC_API_URL;
+  const configured = process.env.NEXT_PUBLIC_API_URL ? process.env.NEXT_PUBLIC_API_URL.trim() : "";
+  if (configured) {
+    if (typeof window !== "undefined") {
+      try {
+        const parsed = new URL(configured);
+        const browserHost = window.location.hostname;
+        if (
+          LOOPBACK_HOSTS.has(parsed.hostname) &&
+          LOOPBACK_HOSTS.has(browserHost) &&
+          parsed.hostname !== browserHost
+        ) {
+          parsed.hostname = browserHost;
+          return parsed.toString().replace(/\/+$/, "");
+        }
+      } catch {
+        // Preserve relative or non-URL configured paths as-is
+      }
+    }
+    return configured.replace(/\/+$/, "");
   }
   if (typeof window !== "undefined") {
     const host = window.location.hostname || "localhost";

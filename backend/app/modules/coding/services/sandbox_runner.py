@@ -1015,11 +1015,32 @@ class DockerSandboxRunner:
         verify_manifest_digest: Optional[bool] = None,
         allowed_mount_roots: Optional[Sequence[Path]] = None,
         manifest_path: Optional[Path] = None,
+        preverified_languages: Optional[Sequence[str]] = None,
     ) -> None:
         self.settings = app_settings or default_settings
         self.verify_manifest_digest = verify_manifest_digest
         self.allowed_mount_roots = allowed_mount_roots
         self.manifest_path = manifest_path
+        self._probe_lock = threading.Lock()
+        self._verified_languages = {
+            validate_supported_language(lang)
+            for lang in (preverified_languages or ())
+        }
+
+    def _ensure_language_verified(self, lang: str) -> None:
+        """Verify Docker daemon and image at most once per verified language on this runner."""
+        with self._probe_lock:
+            if lang in self._verified_languages:
+                return
+            docker_ok, reason = verify_docker_daemon_and_image(
+                language=lang,
+                app_settings=self.settings,
+                verify_manifest_digest=self.verify_manifest_digest,
+                manifest_path=self.manifest_path,
+            )
+            if not docker_ok:
+                raise SandboxUnavailableError(detail=reason, status_code=503)
+            self._verified_languages.add(lang)
 
     def build_docker_command(self, request: CodeExecutionRequest, container_name: str) -> List[str]:
         lang = validate_supported_language(request.language)
@@ -1119,14 +1140,7 @@ class DockerSandboxRunner:
         if not request.cmd or not str(request.cmd[0]).strip():
             raise ValueError("CodeExecutionRequest.cmd must be non-empty.")
 
-        docker_ok, reason = verify_docker_daemon_and_image(
-            language=lang,
-            app_settings=self.settings,
-            verify_manifest_digest=self.verify_manifest_digest,
-            manifest_path=self.manifest_path,
-        )
-        if not docker_ok:
-            raise SandboxUnavailableError(detail=reason, status_code=503)
+        self._ensure_language_verified(lang)
 
         container_name = f"ir_sbx_{uuid.uuid4().hex[:16]}"
         docker_cmd = self.build_docker_command(request, container_name)
@@ -1321,6 +1335,7 @@ def get_code_runner(
                 verify_manifest_digest=verify_manifest_digest,
                 allowed_mount_roots=allowed_mount_roots,
                 manifest_path=manifest_path,
+                preverified_languages=(lang,),
             ),
             decision,
         )

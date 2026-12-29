@@ -973,6 +973,35 @@ def test_l2_os_symlink_mount_target_and_escape(tmp_path: Path):
         validate_sandbox_mount_dir(str(symlink_internal), allowed_roots=[exec_root])
 
 
+def test_l2b_windows_ntfs_junction_mount_target_and_escape(tmp_path: Path):
+    """L2b: Unprivileged Windows NTFS junctions (escaping and internal) are rejected and cleaned up."""
+    if sys.platform != "win32":
+        pytest.skip("Windows NTFS junction test applies only on win32.")
+
+    import _winapi
+
+    exec_root = tmp_path / "exec_parent"
+    exec_root.mkdir()
+    allowed_child = exec_root / "run_1"
+    allowed_child.mkdir()
+
+    junction_escape = exec_root / "junction_outside"
+    junction_internal = exec_root / "junction_inside"
+    try:
+        _winapi.CreateJunction(str(BACKEND_DIR), str(junction_escape))
+        _winapi.CreateJunction(str(allowed_child), str(junction_internal))
+        assert junction_escape.is_junction() and junction_internal.is_junction()
+
+        with pytest.raises(SandboxUnavailableError, match="junction"):
+            validate_sandbox_mount_dir(str(junction_escape), allowed_roots=[exec_root])
+        with pytest.raises(SandboxUnavailableError, match="junction"):
+            validate_sandbox_mount_dir(str(junction_internal), allowed_roots=[exec_root])
+    finally:
+        for jpath in (junction_escape, junction_internal):
+            if jpath.exists() or jpath.is_junction():
+                jpath.rmdir()
+
+
 def test_l3_empty_command_validation_for_both_runners(tmp_path: Path):
     """L3: Request construction and both Host/Docker runners enforce non-empty commands."""
     ws = tmp_path / "ws"
@@ -1248,3 +1277,47 @@ def test_streaming_output_preserves_full_64kb_without_10k_truncation(tmp_path: P
     )
     assert rc_co == -1 and ole_co is True
     assert "Output Limit Exceeded" in err_co
+
+
+def test_docker_runner_deduplicates_preflight_per_language_and_from_get_code_runner(tmp_path: Path):
+    """Verify per-runner probe deduplication eliminates redundant daemon/image checks without caching failures."""
+    work_dir = tmp_path / "ws"
+    work_dir.mkdir()
+    prod_cfg = make_settings(ENVIRONMENT="production")
+
+    # 1. Runner from get_code_runner probes once during policy resolution and 0 extra times across 3 runs
+    with (
+        patch("app.modules.coding.services.sandbox_runner.verify_docker_daemon_and_image", return_value=(True, "ok")) as mock_probe,
+        patch("app.modules.coding.services.sandbox_runner.force_remove_docker_container", return_value=True),
+        patch("app.modules.coding.services.sandbox_runner.run_streaming_subprocess", return_value=(0, "ok", "", False, False, 5.0)),
+    ):
+        runner, decision = get_code_runner("python", app_settings=prod_cfg, allowed_mount_roots=[tmp_path])
+        assert decision.engine == "docker"
+        assert mock_probe.call_count == 1
+        for _ in range(3):
+            res = runner.run_sync(CodeExecutionRequest(language="python", cmd=["python3", "-c", "pass"], work_dir=str(work_dir)))
+            assert res.returncode == 0
+        assert mock_probe.call_count == 1
+
+    # 2. Direct DockerSandboxRunner probes once per distinct language, never reusing a failed check
+    direct_runner = DockerSandboxRunner(app_settings=prod_cfg, allowed_mount_roots=[tmp_path])
+    with (
+        patch("app.modules.coding.services.sandbox_runner.verify_docker_daemon_and_image", return_value=(False, "daemon busy")) as mock_fail,
+    ):
+        with pytest.raises(SandboxUnavailableError) as exc_fail:
+            direct_runner.run_sync(CodeExecutionRequest(language="python", cmd=["python3"], work_dir=str(work_dir)))
+        assert exc_fail.value.status_code == 503
+        assert mock_fail.call_count == 1
+
+    with (
+        patch("app.modules.coding.services.sandbox_runner.verify_docker_daemon_and_image", return_value=(True, "ok")) as mock_recover,
+        patch("app.modules.coding.services.sandbox_runner.force_remove_docker_container", return_value=True),
+        patch("app.modules.coding.services.sandbox_runner.run_streaming_subprocess", return_value=(0, "ok", "", False, False, 5.0)),
+    ):
+        # Prior failed probe was NOT cached -> re-probes once for python, skips repeat python, probes once for java
+        direct_runner.run_sync(CodeExecutionRequest(language="python", cmd=["python3"], work_dir=str(work_dir)))
+        direct_runner.run_sync(CodeExecutionRequest(language="python", cmd=["python3"], work_dir=str(work_dir)))
+        assert mock_recover.call_count == 1
+        direct_runner.run_sync(CodeExecutionRequest(language="java", cmd=["java", "-version"], work_dir=str(work_dir)))
+        direct_runner.run_sync(CodeExecutionRequest(language="java", cmd=["java", "-version"], work_dir=str(work_dir)))
+        assert mock_recover.call_count == 2
