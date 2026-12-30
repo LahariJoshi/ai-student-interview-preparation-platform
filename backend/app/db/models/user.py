@@ -14,6 +14,11 @@ if TYPE_CHECKING:
     from app.db.models.coding import CodingSubmission
     from app.db.models.interview import InterviewSession
     from app.db.models.password_reset import PasswordResetToken
+    from app.db.models.recommendation import (
+        UserTopicProgress,
+        RecommendationHistory,
+        UserLearningMilestone,
+    )
 
 
 class User(Base):
@@ -61,6 +66,21 @@ class User(Base):
     )
     password_reset_tokens: Mapped[List["PasswordResetToken"]] = relationship(
         "PasswordResetToken",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    topic_progress: Mapped[List["UserTopicProgress"]] = relationship(
+        "UserTopicProgress",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    recommendation_histories: Mapped[List["RecommendationHistory"]] = relationship(
+        "RecommendationHistory",
+        back_populates="user",
+        cascade="all, delete-orphan",
+    )
+    learning_milestones: Mapped[List["UserLearningMilestone"]] = relationship(
+        "UserLearningMilestone",
         back_populates="user",
         cascade="all, delete-orphan",
     )

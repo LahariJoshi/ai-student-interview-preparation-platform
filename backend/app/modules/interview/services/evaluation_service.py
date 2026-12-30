@@ -8,7 +8,7 @@ Applies:
 """
 
 import inspect
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any
 from app.modules.interview.services.provider import get_llm_provider
 from app.modules.interview.services.voice_service import summarize_session_voice_metrics
 from app.db.models.interview import InterviewSession, InterviewQuestion, InterviewAnswer

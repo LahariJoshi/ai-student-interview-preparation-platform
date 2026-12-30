@@ -2,152 +2,290 @@
 
 import React from "react";
 import Link from "next/link";
-import { ArrowRight, CheckCircle2, AlertCircle } from "lucide-react";
+import { ArrowRight } from "lucide-react";
+import { ReadinessBreakdown } from "@/types/dashboard";
 
 interface ReadinessSidePanelProps {
   score: number;
   atsScore?: number | null;
   resumeQualityScore?: number | null;
-  codingAccuracy?: number;
+  codingSolveRate?: number;
+  codingAccuracy?: number | null;
   interviewScore?: number | null;
   interviewCommunicationAvg?: number | null;
   interviewVoiceFluencyAvg?: number | null;
+  breakdown?: ReadinessBreakdown | null;
+  isLoading?: boolean;
 }
 
 export default function ReadinessSidePanel({
   score,
   atsScore,
   resumeQualityScore,
-  codingAccuracy = 75,
+  codingSolveRate,
+  codingAccuracy = null,
   interviewScore,
   interviewCommunicationAvg,
   interviewVoiceFluencyAvg,
+  breakdown,
+  isLoading = false,
 }: ReadinessSidePanelProps) {
+  if (isLoading) {
+    return (
+      <div className="bg-white dark:bg-[#111F31] rounded-2xl p-5 sm:p-6 shadow-card border border-[#E5E9EF] dark:border-[#1E324B] flex flex-col justify-between h-full animate-pulse">
+        <div className="flex flex-col items-center py-4">
+          <div className="w-[152px] h-[152px] rounded-full border-[16px] border-slate-200 dark:border-slate-700" />
+        </div>
+        <div className="space-y-3 my-4">
+          {[1, 2, 3, 4, 5].map((n) => (
+            <div key={n} className="h-8 bg-slate-100 dark:bg-slate-800 rounded-lg" />
+          ))}
+        </div>
+        <div className="h-10 bg-slate-200 dark:bg-slate-700 rounded-xl" />
+      </div>
+    );
+  }
+
   const percentage = Math.min(100, Math.max(0, Math.round(score)));
 
-  // SVG Circular progress math
-  const size = 150;
-  const strokeWidth = 18;
+  // SVG Circular progress math (accurate 0-100% ring)
+  const size = 160;
+  const strokeWidth = 16;
   const center = size / 2;
   const radius = center - strokeWidth;
   const circumference = 2 * Math.PI * radius;
 
-  // Split into Navy and Orange segments matching reference image donut
-  const orangeShare = 0.45; // Orange arc
-  const navyShare = 0.55; // Navy arc
-  const orangeOffset = circumference * (1 - (percentage / 100) * orangeShare);
-  const navyOffset = circumference * (1 - (percentage / 100));
+  // True proportional weighted segments if breakdown available, summing cleanly to percentage
+  const atsContrib = breakdown ? Math.max(0, breakdown.ats_contribution) : atsScore ? atsScore * 0.3 : 0;
+  const codingContrib = breakdown
+    ? Math.max(0, breakdown.coding_contribution)
+    : codingSolveRate !== undefined
+    ? codingSolveRate * 0.35
+    : 0;
+  const interviewContrib = breakdown
+    ? Math.max(0, breakdown.interview_contribution)
+    : interviewScore
+    ? interviewScore * 0.35
+    : 0;
+
+  const totalContrib = atsContrib + codingContrib + interviewContrib;
+  const hasWeightedArcs = totalContrib > 0;
+
+  const atsArcLen = (Math.min(100, atsContrib) / 100) * circumference;
+  const codingArcLen = (Math.min(100, codingContrib) / 100) * circumference;
+  const interviewArcLen = (Math.min(100, interviewContrib) / 100) * circumference;
+
+  const effectiveCodingSolveRate =
+    codingSolveRate !== undefined && codingSolveRate !== null ? codingSolveRate : null;
 
   const items = [
     {
       label: "Resume ATS Match",
+      sub: "30% weight",
       value: atsScore !== null && atsScore !== undefined ? `${Math.round(atsScore)}%` : "Pending",
-      status: (atsScore || 0) >= 70 ? "good" : "warning",
+      status: atsScore !== null && atsScore !== undefined ? (atsScore >= 70 ? "good" : "warning") : "pending",
+    },
+    {
+      label: "Coding Solve Rate",
+      sub:
+        codingAccuracy !== null && codingAccuracy !== undefined
+          ? `35% weight · ${Math.round(codingAccuracy)}% attempted solved`
+          : "35% weight",
+      value:
+        effectiveCodingSolveRate !== null
+          ? `${effectiveCodingSolveRate.toFixed(1)}%`
+          : codingAccuracy !== null && codingAccuracy !== undefined
+          ? `${Math.round(codingAccuracy)}%`
+          : "Pending",
+      status:
+        (effectiveCodingSolveRate ?? codingAccuracy ?? 0) >= 60
+          ? "good"
+          : (effectiveCodingSolveRate ?? codingAccuracy) !== null
+          ? "warning"
+          : "pending",
+    },
+    {
+      label: "Mock Interview Delivery",
+      sub: "35% weight",
+      value: interviewScore !== null && interviewScore !== undefined ? `${Math.round(interviewScore)}%` : "Pending",
+      status:
+        interviewScore !== null && interviewScore !== undefined
+          ? interviewScore >= 70
+            ? "good"
+            : "warning"
+          : "pending",
     },
     {
       label: "Resume Quality",
+      sub: "Diagnostic",
       value:
         resumeQualityScore !== null && resumeQualityScore !== undefined
           ? `${Math.round(resumeQualityScore)}%`
           : "Pending",
-      status: (resumeQualityScore || 0) >= 70 ? "good" : "warning",
-    },
-    {
-      label: "DSA Problem Solving",
-      value: `${Math.round(codingAccuracy)}%`,
-      status: codingAccuracy >= 60 ? "good" : "warning",
-    },
-    {
-      label: "Mock Interview Delivery",
-      value: interviewScore !== null && interviewScore !== undefined ? `${Math.round(interviewScore)}%` : "Pending",
-      status: (interviewScore || 0) >= 70 ? "good" : "warning",
+      status:
+        resumeQualityScore !== null && resumeQualityScore !== undefined
+          ? resumeQualityScore >= 70
+            ? "good"
+            : "warning"
+          : "pending",
     },
     {
       label: "Interview Communication",
+      sub: "Diagnostic",
       value:
         interviewCommunicationAvg !== null && interviewCommunicationAvg !== undefined
           ? `${Math.round(interviewCommunicationAvg)}%`
           : "Pending",
-      status: (interviewCommunicationAvg || 0) >= 70 ? "good" : "warning",
+      status:
+        interviewCommunicationAvg !== null && interviewCommunicationAvg !== undefined
+          ? interviewCommunicationAvg >= 70
+            ? "good"
+            : "warning"
+          : "pending",
     },
     {
       label: "Voice Fluency",
+      sub: "Speech analysis",
       value:
         interviewVoiceFluencyAvg !== null && interviewVoiceFluencyAvg !== undefined
           ? `${Math.round(interviewVoiceFluencyAvg)}%`
           : "Pending",
-      status: (interviewVoiceFluencyAvg || 0) >= 70 ? "good" : "warning",
+      status:
+        interviewVoiceFluencyAvg !== null && interviewVoiceFluencyAvg !== undefined
+          ? interviewVoiceFluencyAvg >= 70
+            ? "good"
+            : "warning"
+          : "pending",
     },
   ];
 
   return (
-    <div className="bg-white rounded-2xl p-5 sm:p-6 shadow-card border border-[#E5E9EF] flex flex-col justify-between h-full">
-      {/* Top Circular Donut Ring Chart matching Reference Image */}
-      <div className="flex flex-col items-center justify-center pt-2 pb-4">
-        <div className="relative w-[150px] h-[150px] flex items-center justify-center">
-          <svg className="w-full h-full -rotate-90 transform" viewBox={`0 0 ${size} ${size}`}>
-            {/* Background Circle */}
-            <circle
-              cx={center}
-              cy={center}
-              r={radius}
-              fill="transparent"
-              stroke="#F1F3F6"
-              strokeWidth={strokeWidth}
-            />
-            {/* Navy Base Arc */}
-            <circle
-              cx={center}
-              cy={center}
-              r={radius}
-              fill="transparent"
-              stroke="#123E63"
-              strokeWidth={strokeWidth}
-              strokeDasharray={circumference}
-              strokeDashoffset={circumference * (1 - (percentage / 100) * 0.7)}
-              strokeLinecap="round"
-              className="transition-all duration-1000 ease-out"
-            />
-            {/* Vibrant Orange Accent Arc */}
-            <circle
-              cx={center}
-              cy={center}
-              r={radius}
-              fill="transparent"
-              stroke="#F5A623"
-              strokeWidth={strokeWidth}
-              strokeDasharray={circumference}
-              strokeDashoffset={circumference * (1 - (percentage / 100) * 0.35)}
-              strokeLinecap="round"
-              className="transition-all duration-1000 ease-out"
-            />
-          </svg>
+    <div className="bg-white dark:bg-[#111F31] rounded-2xl p-5 sm:p-6 shadow-card border border-[#E5E9EF] dark:border-[#1E324B] flex flex-col justify-between h-full">
+      <div>
+        <div className="flex items-center justify-between mb-2">
+          <h3 className="text-sm font-bold text-[#202B38] dark:text-slate-100">Readiness Index</h3>
+          <span className="text-[11px] font-semibold text-[#8993A0] dark:text-slate-400">
+            {breakdown ? `${breakdown.active_modules_count}/${breakdown.total_modules_count} Pillars Active` : "3-Pillar Model"}
+          </span>
+        </div>
 
-          {/* Center Percentage Display matching reference "45%" */}
-          <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-            <span className="text-3xl font-extrabold text-[#202B38] tracking-tight">
-              {percentage}%
+        {/* Circular Donut Ring Chart */}
+        <div className="flex flex-col items-center justify-center pt-1 pb-3">
+          <div className="relative w-[160px] h-[160px] flex items-center justify-center">
+            <svg className="w-full h-full -rotate-90 transform" viewBox={`0 0 ${size} ${size}`}>
+              <circle
+                cx={center}
+                cy={center}
+                r={radius}
+                fill="transparent"
+                stroke="currentColor"
+                className="text-[#F1F3F6] dark:text-slate-800"
+                strokeWidth={strokeWidth}
+              />
+
+              {hasWeightedArcs ? (
+                <>
+                  {atsArcLen > 0 && (
+                    <circle
+                      cx={center}
+                      cy={center}
+                      r={radius}
+                      fill="transparent"
+                      stroke="#123E63"
+                      strokeWidth={strokeWidth}
+                      strokeDasharray={`${atsArcLen} ${circumference}`}
+                      strokeDashoffset={0}
+                      strokeLinecap="butt"
+                      className="transition-all duration-700 ease-out"
+                    />
+                  )}
+                  {codingArcLen > 0 && (
+                    <circle
+                      cx={center}
+                      cy={center}
+                      r={radius}
+                      fill="transparent"
+                      stroke="#10B981"
+                      strokeWidth={strokeWidth}
+                      strokeDasharray={`${codingArcLen} ${circumference}`}
+                      strokeDashoffset={-atsArcLen}
+                      strokeLinecap="butt"
+                      className="transition-all duration-700 ease-out"
+                    />
+                  )}
+                  {interviewArcLen > 0 && (
+                    <circle
+                      cx={center}
+                      cy={center}
+                      r={radius}
+                      fill="transparent"
+                      stroke="#F5A623"
+                      strokeWidth={strokeWidth}
+                      strokeDasharray={`${interviewArcLen} ${circumference}`}
+                      strokeDashoffset={-(atsArcLen + codingArcLen)}
+                      strokeLinecap="butt"
+                      className="transition-all duration-700 ease-out"
+                    />
+                  )}
+                </>
+              ) : (
+                <circle
+                  cx={center}
+                  cy={center}
+                  r={radius}
+                  fill="transparent"
+                  stroke="#123E63"
+                  strokeWidth={strokeWidth}
+                  strokeDasharray={circumference}
+                  strokeDashoffset={circumference * (1 - percentage / 100)}
+                  strokeLinecap="round"
+                  className="transition-all duration-700 ease-out"
+                />
+              )}
+            </svg>
+
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+              <span className="text-3xl font-extrabold text-[#202B38] dark:text-slate-100 tracking-tight">
+                {percentage}%
+              </span>
+              <span className="text-[10px] font-semibold text-[#8993A0] dark:text-slate-400 uppercase tracking-wider">
+                Readiness
+              </span>
+            </div>
+          </div>
+
+          <div className="flex items-center justify-center gap-3 text-[10px] text-[#8993A0] dark:text-slate-400 mt-1">
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-[#123E63]" /> ATS
             </span>
-            <span className="text-[10px] font-semibold text-[#8993A0] uppercase tracking-wider">
-              Readiness
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-emerald-500" /> Coding
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <span className="w-2 h-2 rounded-full bg-[#F5A623]" /> Interview
             </span>
           </div>
         </div>
       </div>
 
-      {/* Breakdown List with subtle dividers (Matching Reference Image 4 lines) */}
-      <div className="space-y-3 my-4">
+      {/* Breakdown List */}
+      <div className="space-y-2 my-3">
         {items.map((item, index) => (
           <div
             key={index}
-            className="flex items-center justify-between py-2 border-b border-[#E5E9EF] text-xs font-medium"
+            className="flex items-center justify-between py-2 border-b border-[#E5E9EF] dark:border-[#1E324B] last:border-b-0 text-xs"
           >
-            <span className="text-[#8993A0] hover:text-[#202B38] transition truncate max-w-[150px]">
-              {item.label}
-            </span>
+            <div className="min-w-0 pr-2">
+              <div className="text-[#202B38] dark:text-slate-200 font-semibold truncate">{item.label}</div>
+              <div className="text-[10px] text-[#8993A0] dark:text-slate-400 truncate">{item.sub}</div>
+            </div>
             <span
-              className={`font-semibold ${
-                item.status === "good" ? "text-[#123E63]" : "text-[#F5A623]"
+              className={`font-bold shrink-0 ${
+                item.status === "good"
+                  ? "text-emerald-600 dark:text-emerald-400"
+                  : item.status === "warning"
+                  ? "text-[#F5A623]"
+                  : "text-[#8993A0] dark:text-slate-500"
               }`}
             >
               {item.value}
@@ -156,13 +294,12 @@ export default function ReadinessSidePanel({
         ))}
       </div>
 
-      {/* Prominent Amber/Orange 'Check Now' Button matching reference image */}
       <div className="pt-2">
         <Link
           href="/recommendations"
           className="w-full py-2.5 px-4 rounded-xl bg-[#F5A623] hover:bg-[#E09212] text-white text-xs font-bold tracking-wide shadow-md transition-all flex items-center justify-center gap-1.5"
         >
-          <span>Check Now</span>
+          <span>View Improvement Plan</span>
           <ArrowRight className="w-3.5 h-3.5" />
         </Link>
       </div>

@@ -26,9 +26,6 @@ from app.modules.ats.services.skill_extractor import extract_skills
 from app.modules.ats.services.semantic_analyzer import (
     calculate_semantic_similarity,
 )
-from app.modules.ats.services.ats_analyzer import (
-    calculate_ats_score,
-)
 from app.modules.ats.services.hybrid_ats_analyzer import (
     calculate_hybrid_ats_score,
 )

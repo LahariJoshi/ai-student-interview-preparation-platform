@@ -6,7 +6,7 @@ Internships, or Work Experience from skills merely listed in a Skills section.
 """
 
 import re
-from typing import Any, Dict, List, Set
+from typing import Any, Dict, List
 
 from app.modules.ats.services.skill_extractor import extract_skills
 from app.modules.ats.services.skill_matcher import flatten_skills, normalize_skill

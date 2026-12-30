@@ -2,7 +2,6 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from typing import Optional
 import jwt
-from passlib.context import CryptContext
 from fastapi import Request, HTTPException, status, Depends
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select

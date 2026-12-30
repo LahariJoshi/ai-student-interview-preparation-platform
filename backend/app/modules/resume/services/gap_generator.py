@@ -7,7 +7,7 @@ Rules:
   - Each gap has a 'message' (human-readable) and a 'category' (machine tag).
 """
 
-from typing import Dict, List, Any
+from typing import Dict, List
 
 
 def generate_gaps(

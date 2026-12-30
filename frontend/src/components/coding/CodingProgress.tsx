@@ -177,7 +177,9 @@ export default function CodingProgress() {
           <div className="text-3xl font-extrabold text-[#F5A623] mt-1">
             {progress.solve_rate_percentage.toFixed(1)}%
           </div>
-          <p className="text-[11px] text-[#8993A0] mt-1">{progress.total_submissions} evaluated submissions</p>
+          <p className="text-[11px] text-[#8993A0] mt-1">
+            {progress.total_submissions} evaluated · distinct solved / bank
+          </p>
         </div>
       </div>
 

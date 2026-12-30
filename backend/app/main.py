@@ -1,6 +1,5 @@
 import sys
 import asyncio
-import threading
 from contextlib import asynccontextmanager
 
 if sys.platform == "win32":
@@ -19,6 +18,7 @@ from app.modules.ats.router import router as ats_router
 from app.modules.coding.router import router as coding_router
 from app.modules.interview.router import router as interview_router
 from app.modules.dashboard.router import router as dashboard_router
+from app.modules.recommendations.router import router as recommendations_router
 
 
 @asynccontextmanager
@@ -112,6 +112,7 @@ app.include_router(ats_router, prefix=settings.API_V1_STR)
 app.include_router(coding_router, prefix=settings.API_V1_STR)
 app.include_router(interview_router, prefix=settings.API_V1_STR)
 app.include_router(dashboard_router, prefix=settings.API_V1_STR)
+app.include_router(recommendations_router, prefix=settings.API_V1_STR)
 
 
 @app.get("/")

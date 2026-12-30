@@ -1,6 +1,6 @@
 import uuid
 from typing import Optional, List, Dict, Any
-from sqlalchemy import select, func, distinct, and_, case
+from sqlalchemy import select, func, distinct, case
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import HTTPException, status as http_status
@@ -127,7 +127,7 @@ async def get_topic_performance(
     accuracy_percentage, average_score, and proficiency_level.
     """
     # 1. Fetch all distinct topics available in question bank
-    topics_stmt = select(distinct(CodingQuestion.topic)).order_by(CodingQuestion.topic.asc())
+    topics_stmt = select(CodingQuestion.topic).distinct().order_by(CodingQuestion.topic.asc())
     topics_res = await db.execute(topics_stmt)
     all_topics = [t[0] for t in topics_res.all() if t[0]]
 

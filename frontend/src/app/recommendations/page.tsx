@@ -1,296 +1,493 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
-import Link from "next/link";
+import React, { useState, useEffect, useCallback, useMemo } from "react";
+import { useRouter } from "next/navigation";
 import { useAuth } from "@/context/AuthContext";
-import { apiFetch } from "@/lib/api";
+import { apiFetch, ApiError } from "@/lib/api";
 import {
-  Compass,
-  AlertTriangle,
-  ArrowRight,
-  Code2,
-  FileText,
-  Mic,
-  CheckCircle2,
-  Sparkles,
-  BookOpen,
-  Target,
-} from "lucide-react";
-
-interface WeakTopic {
-  topic: string;
-  questions_attempted: number;
-  questions_solved: number;
-  average_score: number;
-  accuracy_percentage: number;
-  recommended_focus?: string;
-}
-
-interface RecommendationContext {
-  coding_score: number;
-  weak_topics: string[];
-  total_solved: number;
-  total_attempted: number;
-  proficiency_level: string;
-  difficulty_performance: Record<
-    string,
-    {
-      available: number;
-      attempted: number;
-      solved: number;
-      solve_rate: number;
-      average_score: number;
-    }
-  >;
-}
+  RecommendationOverviewResponse,
+  RecommendationCardData,
+  PracticeQuestionRec,
+  PracticeRecommendationsResponse,
+  RecommendationActionResponse,
+} from "@/types/recommendations";
+import LearningRecommendationsHeader from "@/components/recommendations/LearningRecommendationsHeader";
+import RecommendationSummaryCards from "@/components/recommendations/RecommendationSummaryCards";
+import LearningInsights from "@/components/recommendations/LearningInsights";
+import RecommendationFilterBar from "@/components/recommendations/RecommendationFilterBar";
+import PersonalizedRecommendations from "@/components/recommendations/PersonalizedRecommendations";
+import LearningRoadmap from "@/components/recommendations/LearningRoadmap";
+import RecommendedPracticeSection from "@/components/recommendations/RecommendedPracticeSection";
+import TopicRecommendationList from "@/components/recommendations/TopicRecommendationList";
+import LearningProgressTracker from "@/components/recommendations/LearningProgressTracker";
+import SavedRecommendations from "@/components/recommendations/SavedRecommendations";
+import TopicDetailModal from "@/components/recommendations/TopicDetailModal";
+import { AlertCircle, RefreshCw, CheckCircle2, X } from "lucide-react";
 
 export default function RecommendationsPage() {
-  const { user, isLoading: authLoading } = useAuth();
-  const [weakTopics, setWeakTopics] = useState<WeakTopic[]>([]);
-  const [codingContext, setCodingContext] = useState<RecommendationContext | null>(null);
-  const [missingSkills, setMissingSkills] = useState<string[]>([]);
-  const [resumeGaps, setResumeGaps] = useState<any[]>([]);
-  const [loading, setLoading] = useState<boolean>(true);
+  const router = useRouter();
+  const { user, isLoading: authLoading, checkAuth } = useAuth();
 
   useEffect(() => {
-    async function fetchRecommendations() {
-      setLoading(true);
-      try {
-        // 1. Weak coding topics & recommendation context
-        const [weakRes, ctxRes] = await Promise.allSettled([
-          apiFetch<WeakTopic[]>("/coding/performance/weak-topics"),
-          apiFetch<RecommendationContext>("/coding/performance/recommendation-context"),
-        ]);
-        if (weakRes.status === "fulfilled" && Array.isArray(weakRes.value)) {
-          setWeakTopics(weakRes.value);
-        }
-        if (ctxRes.status === "fulfilled" && ctxRes.value) {
-          setCodingContext(ctxRes.value);
-        }
-
-        // 2. Missing skills from latest ATS
-        try {
-          const atsData = await apiFetch<any>("/ats/latest");
-          if (atsData && Array.isArray(atsData.missing_skills)) {
-            setMissingSkills(atsData.missing_skills);
-          }
-        } catch {}
-
-        // 3. Resume gaps from latest analysis
-        try {
-          const resumeData = await apiFetch<any>("/resume/latest/analysis");
-          if (resumeData && Array.isArray(resumeData.gaps_json)) {
-            setResumeGaps(resumeData.gaps_json);
-          }
-        } catch {}
-      } catch (err) {
-        console.error("Error loading recommendations:", err);
-      } finally {
-        setLoading(false);
-      }
+    if (!authLoading && !user) {
+      router.push("/login");
     }
+  }, [user, authLoading, router]);
 
+  // Filter & pagination state
+  const [search, setSearch] = useState("");
+  const [priority, setPriority] = useState("all");
+  const [difficulty, setDifficulty] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [category, setCategory] = useState("all");
+  const [sortBy, setSortBy] = useState("priority");
+  const [page, setPage] = useState(1);
+
+  // Practice section filter state
+  const [practiceMode, setPracticeMode] = useState("recommended");
+  const [practiceTopic, setPracticeTopic] = useState("all");
+  const [practiceDifficulty, setPracticeDifficulty] = useState("all");
+  const [practiceQuestions, setPracticeQuestions] = useState<PracticeQuestionRec[]>([]);
+  const [practiceLoading, setPracticeLoading] = useState(false);
+
+  // Overview state
+  const [overview, setOverview] = useState<RecommendationOverviewResponse | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Action feedback & modal state
+  const [busyTopicKey, setBusyTopicKey] = useState<string | null>(null);
+  const [feedbackBanner, setFeedbackBanner] = useState<{
+    type: "success" | "error";
+    text: string;
+  } | null>(null);
+  const [selectedTopicDetail, setSelectedTopicDetail] =
+    useState<RecommendationCardData | null>(null);
+
+  const fetchRecommendations = useCallback(async () => {
+    if (!user) return;
+    setLoading(true);
+    setErrorMsg(null);
+    try {
+      const params = new URLSearchParams();
+      if (search.trim()) params.set("search", search.trim());
+      params.set("priority", priority);
+      params.set("difficulty", difficulty);
+      params.set("status", statusFilter);
+      params.set("category", category);
+      params.set("sort_by", sortBy);
+      params.set("page", String(page));
+      params.set("limit", "12");
+
+      const data = await apiFetch<RecommendationOverviewResponse>(
+        `/recommendations?${params.toString()}`
+      );
+      setOverview(data);
+
+      // Keep practice list synchronized when in default recommended view
+      if (
+        practiceMode === "recommended" &&
+        practiceTopic === "all" &&
+        practiceDifficulty === "all"
+      ) {
+        setPracticeQuestions(data.practice_recommendations || []);
+      }
+    } catch (e: unknown) {
+      if (e instanceof ApiError && e.status === 401) {
+        await checkAuth();
+        router.push("/login");
+        return;
+      }
+      setErrorMsg(
+        e instanceof Error
+          ? e.message
+          : "Unable to load personalized learning recommendations."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, [
+    user,
+    search,
+    priority,
+    difficulty,
+    statusFilter,
+    category,
+    sortBy,
+    page,
+    practiceMode,
+    practiceTopic,
+    practiceDifficulty,
+    checkAuth,
+    router,
+  ]);
+
+  const fetchPracticeQuestions = useCallback(async () => {
+    if (!user) return;
+    setPracticeLoading(true);
+    try {
+      const params = new URLSearchParams();
+      params.set("mode", practiceMode);
+      if (practiceTopic !== "all") params.set("topic", practiceTopic);
+      if (practiceDifficulty !== "all") params.set("difficulty", practiceDifficulty);
+      params.set("limit", "12");
+      const res = await apiFetch<PracticeRecommendationsResponse>(
+        `/recommendations/practice?${params.toString()}`
+      );
+      setPracticeQuestions(res.questions || []);
+    } catch (e: unknown) {
+      if (e instanceof ApiError && e.status === 401) {
+        await checkAuth();
+        router.push("/login");
+        return;
+      }
+      console.error("Failed to fetch practice questions:", e);
+    } finally {
+      setPracticeLoading(false);
+    }
+  }, [user, practiceMode, practiceTopic, practiceDifficulty, checkAuth, router]);
+
+  useEffect(() => {
     if (user) {
       fetchRecommendations();
     } else if (!authLoading) {
       setLoading(false);
     }
-  }, [user, authLoading]);
+  }, [user, authLoading, fetchRecommendations]);
+
+  useEffect(() => {
+    if (!user) return;
+    if (
+      practiceMode !== "recommended" ||
+      practiceTopic !== "all" ||
+      practiceDifficulty !== "all"
+    ) {
+      fetchPracticeQuestions();
+    }
+  }, [user, practiceMode, practiceTopic, practiceDifficulty, fetchPracticeQuestions]);
+
+  const handleClearFilters = () => {
+    setSearch("");
+    setPriority("all");
+    setDifficulty("all");
+    setStatusFilter("all");
+    setCategory("all");
+    setSortBy("priority");
+    setPage(1);
+  };
+
+  const handleStatusUpdate = async (
+    topicKey: string,
+    nextStatus: "in_progress" | "completed" | "not_started"
+  ) => {
+    setBusyTopicKey(topicKey);
+    setFeedbackBanner(null);
+    try {
+      const res = await apiFetch<RecommendationActionResponse>(
+        `/recommendations/topics/${encodeURIComponent(topicKey)}/status`,
+        {
+          method: "POST",
+          body: JSON.stringify({ status: nextStatus }),
+        }
+      );
+      setFeedbackBanner({ type: "success", text: res.message });
+      setSelectedTopicDetail(null);
+      await fetchRecommendations();
+    } catch (e: unknown) {
+      setFeedbackBanner({
+        type: "error",
+        text: e instanceof Error ? e.message : "Could not update topic status.",
+      });
+    } finally {
+      setBusyTopicKey(null);
+    }
+  };
+
+  const handleToggleSave = async (topicKey: string, nextSaved: boolean) => {
+    setBusyTopicKey(topicKey);
+    setFeedbackBanner(null);
+    try {
+      const res = await apiFetch<RecommendationActionResponse>(
+        `/recommendations/topics/${encodeURIComponent(topicKey)}/save`,
+        {
+          method: "POST",
+          body: JSON.stringify({ saved: nextSaved }),
+        }
+      );
+      setFeedbackBanner({ type: "success", text: res.message });
+      await fetchRecommendations();
+    } catch (e: unknown) {
+      setFeedbackBanner({
+        type: "error",
+        text: e instanceof Error ? e.message : "Could not update saved state.",
+      });
+    } finally {
+      setBusyTopicKey(null);
+    }
+  };
+
+  const handleToggleDismiss = async (topicKey: string, nextDismissed: boolean) => {
+    setBusyTopicKey(topicKey);
+    setFeedbackBanner(null);
+    try {
+      const res = await apiFetch<RecommendationActionResponse>(
+        `/recommendations/topics/${encodeURIComponent(topicKey)}/dismiss`,
+        {
+          method: "POST",
+          body: JSON.stringify({ dismissed: nextDismissed }),
+        }
+      );
+      setFeedbackBanner({ type: "success", text: res.message });
+      await fetchRecommendations();
+    } catch (e: unknown) {
+      setFeedbackBanner({
+        type: "error",
+        text: e instanceof Error ? e.message : "Could not update dismissed state.",
+      });
+    } finally {
+      setBusyTopicKey(null);
+    }
+  };
+
+  const handleOpenTopicFromRoadmap = (topicKey: string) => {
+    const allCards = [
+      ...(overview?.recommendations || []),
+      ...(overview?.saved_recommendations || []),
+      ...(overview?.dismissed_recommendations || []),
+    ];
+    const match = allCards.find((c) => c.topic_key === topicKey);
+    if (match) {
+      setSelectedTopicDetail(match);
+      return;
+    }
+    const node = (overview?.roadmap || []).find((n) => n.topic_key === topicKey);
+    const row = (overview?.topic_recommendations || []).find((r) => r.topic_key === topicKey);
+    if (node) {
+      setSelectedTopicDetail({
+        topic_key: node.topic_key,
+        topic_name: node.topic_name,
+        source_domain: "coding",
+        category: row?.recommended_category || "learn_new_topics",
+        category_label: node.roadmap_state === "locked" ? "Prerequisites Needed" : "Roadmap Topic",
+        priority: node.priority || row?.priority || "medium",
+        priority_score: row?.priority_score ?? 50,
+        priority_factors: [],
+        accuracy_percentage: node.accuracy_percentage,
+        average_score: node.average_score,
+        total_questions: node.total_questions,
+        questions_attempted: node.questions_attempted,
+        questions_solved: node.questions_solved,
+        correct_answers: row?.correct_answers ?? 0,
+        incorrect_answers: row?.incorrect_answers ?? 0,
+        total_submissions: row?.total_attempts ?? 0,
+        difficulty_level: node.tier === "beginner" ? "Easy" : "Medium",
+        tier: node.tier,
+        estimated_minutes: null,
+        estimated_duration_label: null,
+        learning_status: node.learning_status,
+        completion_progress_pct: node.completion_progress_pct,
+        completion_requirement: `Solve at least ${Math.min(3, Math.max(1, node.total_questions))} problem(s) with >= 70% accuracy and >= 75% avg score.`,
+        meets_completion_criteria: row?.meets_completion_criteria ?? false,
+        is_saved: row?.is_saved ?? false,
+        is_dismissed: row?.is_dismissed ?? false,
+        reason: node.unmet_prerequisites.length > 0
+          ? `${node.description} Complete prerequisites first: ${node.unmet_prerequisites.join(", ")}.`
+          : node.description,
+        suggested_learning_path: [node.recommended_next_step],
+        recommended_action: node.recommended_next_step,
+        recent_trend: "insufficient_data",
+        prerequisites: node.prerequisites,
+        prerequisites_met: node.prerequisites_met,
+        key_concepts: [],
+        common_pitfalls: [],
+        sample_hints: [],
+        primary_cta_label: `Practice ${node.topic_name}`,
+        primary_cta_href: node.practice_href,
+        resources: [],
+        recommended_questions: [],
+      });
+    }
+  };
+
+  const codingTopicsList = useMemo(() => {
+    return (overview?.topic_recommendations || [])
+      .filter((t) => t.source_domain === "coding")
+      .map((t) => t.topic_name);
+  }, [overview]);
+
+  const isBusy = loading || authLoading;
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold text-[#202B38] tracking-tight">
-            Learning Recommendations
-          </h2>
-          <p className="text-xs sm:text-sm text-[#8993A0] mt-0.5">
-            Targeted practice modules prioritized based on your actual performance gaps
-          </p>
-        </div>
+      {/* 1. Personalized Header */}
+      <LearningRecommendationsHeader
+        header={overview?.header}
+        isLoading={isBusy}
+        onRefresh={fetchRecommendations}
+      />
 
-        <div className="px-3.5 py-1.5 rounded-full bg-[#123E63]/10 border border-[#123E63]/20 text-[#123E63] text-xs font-semibold flex items-center gap-1.5 self-start sm:self-auto">
-          <Sparkles className="w-3.5 h-3.5 text-[#F5A623]" />
-          <span>Real-time Diagnosis Active</span>
-        </div>
-      </div>
-
-      {/* 1. High Priority Coding Weak Spots */}
-      <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-card border border-[#E5E9EF]">
-        <div className="flex items-center gap-2 mb-4">
-          <div className="w-8 h-8 rounded-lg bg-[#FFF6E8] text-[#F5A623] flex items-center justify-center">
-            <Code2 className="w-4 h-4" />
-          </div>
-          <div>
-            <h3 className="text-base font-bold text-[#202B38] tracking-tight">
-              Algorithmic Weak Problem Areas
-            </h3>
-            <p className="text-xs text-[#8993A0]">
-              Identified by your lower solve rates or time-complexity bottlenecks
-            </p>
-          </div>
-        </div>
-
-        {codingContext && (
-          <div className="mb-4 p-3.5 rounded-xl bg-[#F8F9FA] border border-[#E5E9EF] flex flex-wrap items-center gap-4 text-xs">
-            <span className="font-bold text-[#123E63]">
-              Coding Score: {Number(codingContext.coding_score ?? 0).toFixed(1)}/100
-            </span>
-            <span className="text-[#8993A0]">
-              Level: <strong className="text-[#202B38]">{codingContext.proficiency_level}</strong>
-            </span>
-            <span className="text-[#8993A0]">
-              Solved: <strong className="text-[#202B38]">{codingContext.total_solved}</strong> / {codingContext.total_attempted} attempted
-            </span>
-          </div>
-        )}
-
-        {weakTopics.length > 0 ? (
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-            {weakTopics.map((item, idx) => (
-              <div
-                key={item.topic || idx}
-                className="p-4 rounded-xl border border-[#E5E9EF] bg-[#F8F9FA] flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <span className="text-[10px] font-bold text-[#F5A623] uppercase tracking-wider px-2 py-0.5 rounded bg-[#FFF6E8]">
-                      Accuracy: {Number.isFinite(item.accuracy_percentage) ? Math.round(item.accuracy_percentage) : 0}%
-                    </span>
-                    <span className="text-xs text-[#8993A0]">
-                      Solved: {item.questions_solved ?? 0}/{item.questions_attempted ?? 0}
-                    </span>
-                  </div>
-                  <h4 className="text-sm font-bold text-[#202B38]">
-                    {item.topic}
-                  </h4>
-                  <p className="text-xs text-[#8993A0] mt-1">
-                    {item.recommended_focus ||
-                      "Master key patterns and solve medium-tier problems in this topic to boost overall DSA readiness."}
-                  </p>
-                </div>
-
-                <Link
-                  href={`/coding?topic=${encodeURIComponent(item.topic)}`}
-                  className="mt-4 inline-flex items-center gap-1 text-xs font-bold text-[#123E63] hover:text-[#0D3557]"
-                >
-                  <span>Practice {item.topic} Problems</span>
-                  <ArrowRight className="w-3.5 h-3.5" />
-                </Link>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <div className="p-6 rounded-xl border border-dashed border-[#E5E9EF] text-center bg-[#F8F9FA]">
-            <CheckCircle2 className="w-6 h-6 text-emerald-500 mx-auto mb-2" />
-            <p className="text-xs font-bold text-[#202B38]">No Critical Algorithmic Weaknesses Detected</p>
-            <p className="text-[11px] text-[#8993A0] mt-0.5">
-              Keep solving daily problems in Dynamic Programming, Graphs, and Trees to maintain peak proficiency.
-            </p>
-          </div>
-        )}
-      </section>
-
-      {/* 2. Resume & ATS Keyword Optimization Recommendations */}
-      <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-card border border-[#E5E9EF]">
-        <div className="flex items-center gap-2 mb-4">
-          <div className="w-8 h-8 rounded-lg bg-[#123E63]/10 text-[#123E63] flex items-center justify-center">
-            <FileText className="w-4 h-4" />
-          </div>
-          <div>
-            <h3 className="text-base font-bold text-[#202B38] tracking-tight">
-              Resume Structural & Keyword Enhancements
-            </h3>
-            <p className="text-xs text-[#8993A0]">
-              Missing technical skills and structural gaps discovered in your uploaded resumes
-            </p>
-          </div>
-        </div>
-
-        {missingSkills.length > 0 || resumeGaps.length > 0 ? (
-          <div className="space-y-4">
-            {missingSkills.length > 0 && (
-              <div className="p-4 rounded-xl border border-[#E5E9EF] bg-[#F8F9FA]">
-                <h4 className="text-xs font-bold text-[#202B38] mb-2 uppercase tracking-wider">
-                  Target Job Missing Keywords:
-                </h4>
-                <div className="flex flex-wrap gap-2">
-                  {missingSkills.map((skill, i) => (
-                    <span
-                      key={i}
-                      className="px-2.5 py-1 rounded-md text-xs font-semibold bg-white border border-[#E5E9EF] text-[#123E63] shadow-xs"
-                    >
-                      + {skill}
-                    </span>
-                  ))}
-                </div>
-                <p className="text-xs text-[#8993A0] mt-3">
-                  Integrating these skills into your Projects and Skills sections will directly elevate your ATS compatibility.
-                </p>
-              </div>
-            )}
-
-            {resumeGaps.length > 0 && (
-              <div className="space-y-2">
-                {resumeGaps.slice(0, 3).map((gap, i) => (
-                  <div
-                    key={i}
-                    className="p-3 rounded-xl border border-amber-200 bg-[#FFF6E8] flex items-start gap-2.5 text-xs text-[#202B38]"
-                  >
-                    <AlertTriangle className="w-4 h-4 text-[#F5A623] shrink-0 mt-0.5" />
-                    <div>
-                      <span className="font-bold">{gap.category || "Structure"}: </span>
-                      <span>{gap.message || JSON.stringify(gap)}</span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            <div className="pt-2">
-              <Link
-                href="/resume"
-                className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-[#123E63] hover:bg-[#0D3557] text-white text-xs font-bold shadow-sm transition"
-              >
-                <span>Edit and Re-Analyze Resume</span>
-                <ArrowRight className="w-3.5 h-3.5" />
-              </Link>
-            </div>
-          </div>
-        ) : (
-          <div className="p-6 rounded-xl border border-dashed border-[#E5E9EF] text-center bg-[#F8F9FA]">
-            <CheckCircle2 className="w-6 h-6 text-emerald-500 mx-auto mb-2" />
-            <p className="text-xs font-bold text-[#202B38]">Resume Structure Meets All High Standards</p>
-            <p className="text-[11px] text-[#8993A0] mt-0.5">
-              Run an ATS scan against specific job descriptions to uncover company-specific keyword suggestions.
-            </p>
-          </div>
-        )}
-      </section>
-
-      {/* 3. AI Mock Interview Practice Roadmap */}
-      <section className="bg-white rounded-2xl p-5 sm:p-6 shadow-card border border-[#E5E9EF] flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div className="space-y-2 max-w-2xl">
-          <div className="flex items-center gap-2">
-            <Mic className="w-5 h-5 text-[#F5A623]" />
-            <h3 className="text-base font-bold text-[#202B38] tracking-tight">
-              Behavioral & Technical Mock Interview Roadmap
-            </h3>
-          </div>
-          <p className="text-xs text-[#8993A0] leading-relaxed">
-            Practice structuring answers using the STAR method (Situation, Task, Action, Result). Get automated feedback on pace, vocabulary diversity, and technical accuracy.
-          </p>
-        </div>
-
-        <Link
-          href="/interview"
-          className="px-5 py-2.5 rounded-xl bg-[#F5A623] hover:bg-[#E09212] text-white text-xs font-bold shadow-md transition shrink-0 flex items-center gap-2"
+      {/* Action Feedback Toast/Banner */}
+      {feedbackBanner && (
+        <div
+          role="status"
+          className={`p-3.5 rounded-2xl border text-xs font-semibold flex items-center justify-between gap-3 ${
+            feedbackBanner.type === "success"
+              ? "bg-emerald-50 dark:bg-emerald-500/15 border-emerald-200 dark:border-emerald-500/30 text-emerald-800 dark:text-emerald-200"
+              : "bg-rose-50 dark:bg-rose-500/15 border-rose-200 dark:border-rose-500/30 text-rose-800 dark:text-rose-200"
+          }`}
         >
-          <span>Launch AI Mock Interview</span>
-          <ArrowRight className="w-4 h-4" />
-        </Link>
-      </section>
+          <div className="flex items-center gap-2">
+            {feedbackBanner.type === "success" ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" />
+            ) : (
+              <AlertCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span>{feedbackBanner.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFeedbackBanner(null)}
+            aria-label="Dismiss notification"
+            className="p-1 rounded-lg hover:bg-black/5 dark:hover:bg-white/10"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Error Alert with Retry */}
+      {errorMsg && (
+        <div
+          role="alert"
+          className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-500/10 border border-rose-200 dark:border-rose-500/30 text-rose-700 dark:text-rose-200 text-xs font-medium flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+        >
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 shrink-0" />
+            <span>{errorMsg}</span>
+          </div>
+          <button
+            type="button"
+            onClick={fetchRecommendations}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-bold transition self-start sm:self-auto"
+          >
+            <RefreshCw className="w-3.5 h-3.5" />
+            <span>Retry</span>
+          </button>
+        </div>
+      )}
+
+      {/* 2. Summary KPI Cards */}
+      <RecommendationSummaryCards summary={overview?.summary} isLoading={isBusy} />
+
+      {/* 3. AI-Powered Learning Insights */}
+      <LearningInsights insights={overview?.insights} isLoading={isBusy} />
+
+      {/* 4. Filter, Search & Sort Bar */}
+      <RecommendationFilterBar
+        search={search}
+        priority={priority}
+        difficulty={difficulty}
+        status={statusFilter}
+        category={category}
+        sortBy={sortBy}
+        totalResults={overview?.total_recommendations ?? 0}
+        onSearchChange={(val) => {
+          setSearch(val);
+          setPage(1);
+        }}
+        onPriorityChange={(val) => {
+          setPriority(val);
+          setPage(1);
+        }}
+        onDifficultyChange={(val) => {
+          setDifficulty(val);
+          setPage(1);
+        }}
+        onStatusChange={(val) => {
+          setStatusFilter(val);
+          setPage(1);
+        }}
+        onCategoryChange={(val) => {
+          setCategory(val);
+          setPage(1);
+        }}
+        onSortByChange={(val) => {
+          setSortBy(val);
+          setPage(1);
+        }}
+        onClearFilters={handleClearFilters}
+      />
+
+      {/* 5. Personalized Recommendation Cards */}
+      <PersonalizedRecommendations
+        recommendations={overview?.recommendations || []}
+        totalCount={overview?.total_recommendations ?? 0}
+        page={overview?.page ?? 1}
+        totalPages={overview?.total_pages ?? 1}
+        isLoading={isBusy}
+        busyTopicKey={busyTopicKey}
+        onPageChange={setPage}
+        onClearFilters={handleClearFilters}
+        onStartLearning={(tk) => handleStatusUpdate(tk, "in_progress")}
+        onMarkCompleted={(tk) => handleStatusUpdate(tk, "completed")}
+        onToggleSave={handleToggleSave}
+        onToggleDismiss={handleToggleDismiss}
+        onViewDetails={(item) => setSelectedTopicDetail(item)}
+      />
+
+      {/* 6. Recommended Practice Questions */}
+      <RecommendedPracticeSection
+        questions={practiceQuestions}
+        activeMode={practiceMode}
+        selectedTopic={practiceTopic}
+        selectedDifficulty={practiceDifficulty}
+        availableTopics={codingTopicsList}
+        isLoading={isBusy || practiceLoading}
+        onModeChange={(m) => setPracticeMode(m)}
+        onTopicChange={(t) => setPracticeTopic(t)}
+        onDifficultyChange={(d) => setPracticeDifficulty(d)}
+      />
+
+      {/* 7. Prerequisite-Aware Learning Roadmap */}
+      <LearningRoadmap
+        nodes={overview?.roadmap || []}
+        isLoading={isBusy}
+        onSelectTopic={handleOpenTopicFromRoadmap}
+      />
+
+      {/* 8. Topic-Wise Learning Analysis */}
+      <TopicRecommendationList
+        topics={overview?.topic_recommendations || []}
+        isLoading={isBusy}
+      />
+
+      {/* 9. Learning Progress & Milestones */}
+      <LearningProgressTracker
+        milestones={overview?.milestones || []}
+        recentHistory={overview?.recent_history || []}
+        overallProgressPct={overview?.summary.learning_progress_percentage ?? 0}
+        topicsCompleted={overview?.summary.topics_completed ?? 0}
+        topicsInProgress={overview?.summary.topics_in_progress ?? 0}
+        totalTracked={overview?.summary.total_topics_tracked ?? 0}
+      />
+
+      {/* 10. Saved & Dismissed Queue */}
+      <SavedRecommendations
+        savedItems={overview?.saved_recommendations || []}
+        dismissedItems={overview?.dismissed_recommendations || []}
+        busyTopicKey={busyTopicKey}
+        onToggleSave={handleToggleSave}
+        onToggleDismiss={handleToggleDismiss}
+        onViewDetails={(item) => setSelectedTopicDetail(item)}
+      />
+
+      {/* 11. Topic Detail Modal */}
+      <TopicDetailModal
+        topic={selectedTopicDetail}
+        onClose={() => setSelectedTopicDetail(null)}
+        onStartLearning={(tk) => handleStatusUpdate(tk, "in_progress")}
+        onMarkCompleted={(tk) => handleStatusUpdate(tk, "completed")}
+      />
     </div>
   );
 }

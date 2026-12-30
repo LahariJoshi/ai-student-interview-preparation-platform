@@ -16,6 +16,11 @@ from app.db.models.interview import (
     InterviewAnswer,
 )
 from app.db.models.password_reset import PasswordResetToken
+from app.db.models.recommendation import (
+    UserTopicProgress,
+    RecommendationHistory,
+    UserLearningMilestone,
+)
 
 __all__ = [
     "User",
@@ -32,4 +37,7 @@ __all__ = [
     "InterviewQuestion",
     "InterviewAnswer",
     "PasswordResetToken",
+    "UserTopicProgress",
+    "RecommendationHistory",
+    "UserLearningMilestone",
 ]

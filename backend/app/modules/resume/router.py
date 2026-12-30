@@ -33,14 +33,12 @@ from app.modules.resume.schemas import (
     ResumeListOut,
     ResumeTextOut,
     ResumeAnalysisOut,
-    AnalysisTriggerResponse,
     MessageResponse,
 )
 
 from app.modules.resume.services.pdf_extractor import (
     extract_pdf_contact_metadata,
     extract_pdf_text_and_metadata,
-    extract_text_from_pdf,
 )
 from app.modules.resume.services.docx_extractor import extract_text_from_docx
 from app.modules.resume.services.resume_analyzer import analyze_resume
@@ -823,8 +821,18 @@ async def get_latest_resume_analysis(
         .where(
             ResumeAnalysis.user_id == current_user.id,
             Resume.user_id == current_user.id,
+            Resume.verification_status != "rejected",
+            ResumeAnalysis.analysis_status == "completed",
         )
-        .order_by(ResumeAnalysis.created_at.desc())
+        .order_by(
+            func.coalesce(
+                ResumeAnalysis.analyzed_at,
+                ResumeAnalysis.updated_at,
+                ResumeAnalysis.created_at,
+            ).desc(),
+            ResumeAnalysis.updated_at.desc(),
+            ResumeAnalysis.id.desc(),
+        )
         .limit(1)
     )
     analysis = result.scalar_one_or_none()

@@ -4,7 +4,6 @@ Ensures that if external AI credentials are missing, system falls back transpare
 to a grounded, deterministic evaluation and generation engine without crashes.
 """
 
-import json
 import logging
 import re
 from abc import ABC, abstractmethod

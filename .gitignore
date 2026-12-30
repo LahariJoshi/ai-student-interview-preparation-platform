@@ -45,6 +45,15 @@ Thumbs.db
 # Logs
 *.log
 
+# Local database files
+*.db
+*.sqlite
+*.sqlite3
+
+# Playwright / test artifacts
+playwright-report/
+test-results/
+
 # Runtime uploads
 uploads/
 

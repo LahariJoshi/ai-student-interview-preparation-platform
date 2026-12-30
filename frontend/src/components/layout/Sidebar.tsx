@@ -15,7 +15,6 @@ import {
   Settings,
   LogOut,
   X,
-  Target,
 } from "lucide-react";
 
 interface SidebarProps {

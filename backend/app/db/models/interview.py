@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime, timezone, timedelta
 from typing import TYPE_CHECKING, Optional, List, Dict, Any
 
-from sqlalchemy import String, DateTime, UUID, ForeignKey, Text, Boolean, Integer, Float, JSON
+from sqlalchemy import String, DateTime, UUID, ForeignKey, Text, Boolean, Integer, Float, JSON, Index
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.base import Base
@@ -14,6 +14,9 @@ if TYPE_CHECKING:
 
 class InterviewSession(Base):
     __tablename__ = "interview_sessions"
+    __table_args__ = (
+        Index("ix_interview_sessions_user_started", "user_id", "started_at"),
+    )
 
     id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),

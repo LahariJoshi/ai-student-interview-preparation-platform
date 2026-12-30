@@ -34,7 +34,6 @@ from app.db.models.coding import (
 from app.modules.coding.services.execution_policy import (
     EngineType,
     ExecutionPolicyDecision,
-    ExecutionPolicyError,
     validate_supported_language,
 )
 from app.modules.coding.services.sandbox_runner import (
