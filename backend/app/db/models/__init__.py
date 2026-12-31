@@ -1,5 +1,6 @@
 from app.db.models.user import User
 from app.db.models.profile import Profile
+from app.db.models.settings import UserSettings, UserSession, EmailChangeRequest
 from app.db.models.resume import Resume
 from app.db.models.resume_analysis import ResumeAnalysis
 from app.db.models.job_description import JobDescription
@@ -25,6 +26,9 @@ from app.db.models.recommendation import (
 __all__ = [
     "User",
     "Profile",
+    "UserSettings",
+    "UserSession",
+    "EmailChangeRequest",
     "Resume",
     "ResumeAnalysis",
     "JobDescription",

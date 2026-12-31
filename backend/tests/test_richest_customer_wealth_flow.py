@@ -108,7 +108,7 @@ async def test_java_run_code_scenarios(async_client: AsyncClient):
         json={"question_id": "richest-customer-wealth", "language": "java", "code": CORRECT_JAVA},
         cookies=cookies,
     )
-    assert res_correct.status_code == 200
+    assert res_correct.status_code == 200, res_correct.text
     data_correct = res_correct.json()
     assert data_correct["verdict"] in ("Accepted", "Passed")
     assert data_correct["passed_test_cases"] == 2
@@ -243,7 +243,7 @@ async def test_python_run_and_submit_scenarios(async_client: AsyncClient, db_ses
         json={"question_id": "richest-customer-wealth", "language": "python", "code": correct_py},
         cookies=cookies,
     )
-    assert res_correct.status_code == 200
+    assert res_correct.status_code == 200, res_correct.text
     d_correct = res_correct.json()
     assert d_correct["verdict"] in ("Accepted", "Passed")
     assert d_correct["passed_test_cases"] == 2

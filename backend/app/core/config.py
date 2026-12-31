@@ -62,6 +62,7 @@ class Settings(BaseSettings):
 
     # File Storage Settings
     UPLOADS_DIR: str = "uploads/resumes"
+    AVATARS_DIR: str = "uploads/avatars"
 
     # ATS Scoring Component Weights (Centralized & Configurable)
     ATS_WEIGHT_FORMAT: float = 0.25

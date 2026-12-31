@@ -450,7 +450,7 @@ export default function InterviewResultsPage() {
                     )}
                   </div>
                   <p className="text-[#202B38] leading-relaxed italic bg-white p-3 rounded-lg border border-[#E5E9EF]">
-                    "{matchingAnswer.answer_text}"
+                    &ldquo;{matchingAnswer.answer_text}&rdquo;
                   </p>
 
                   {/* Delivery metrics if voice */}

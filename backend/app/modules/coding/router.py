@@ -8,7 +8,7 @@ from sqlalchemy import select
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.security import get_current_user, require_admin
+from app.core.security import get_current_user, require_admin, resolve_authenticated_user
 from app.db.models.user import User
 from app.db.models.coding import CodingQuestion
 
@@ -71,25 +71,7 @@ async def get_optional_user(
     db: AsyncSession = Depends(get_db),
 ) -> Optional[User]:
     """Helper to detect authenticated user without raising 401 if unauthenticated."""
-    token = request.cookies.get(settings.COOKIE_NAME)
-    if not token:
-        auth_header = request.headers.get("Authorization")
-        if auth_header and auth_header.startswith("Bearer "):
-            token = auth_header.split(" ")[1]
-
-    if not token:
-        return None
-
-    try:
-        payload = jwt.decode(token, settings.SECRET_KEY, algorithms=[settings.ALGORITHM])
-        user_id_str = payload.get("sub")
-        if not user_id_str:
-            return None
-        user_uuid = uuid.UUID(user_id_str)
-        result = await db.execute(select(User).where(User.id == user_uuid))
-        return result.scalar_one_or_none()
-    except Exception:
-        return None
+    return await resolve_authenticated_user(request, db, raise_on_error=False)
 
 
 # ============================================================================

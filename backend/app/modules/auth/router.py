@@ -1,10 +1,12 @@
 import hashlib
 import secrets
 import time
+import uuid
 from collections import defaultdict
 from datetime import datetime, timezone, timedelta
 from typing import Dict, List
 
+import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, Response, status
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -12,9 +14,16 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.database import get_db
 from app.core.email import is_email_configured, send_password_reset_email
-from app.core.security import create_access_token, get_current_user, hash_password, verify_password
+from app.core.security import (
+    create_user_session,
+    extract_token_from_request,
+    get_current_user,
+    hash_password,
+    verify_password,
+)
 from app.db.models.password_reset import PasswordResetToken
 from app.db.models.profile import Profile
+from app.db.models.settings import UserSession, UserSettings
 from app.db.models.user import User
 from app.modules.auth.schemas import (
     ChangePasswordRequest,
@@ -93,6 +102,7 @@ async def get_recovery_status():
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 async def register_student(
     payload: UserRegister,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
@@ -110,11 +120,13 @@ async def register_student(
         password_hash=hash_password(payload.password),
         full_name=payload.full_name,
         role="student",
+        account_status="active",
+        token_version=1,
     )
     db.add(new_user)
     await db.flush()  # populate new_user.id
 
-    # Create associated default Profile
+    # Create associated default Profile and Settings
     new_profile = Profile(
         user_id=new_user.id,
         target_role=None,
@@ -122,12 +134,14 @@ async def register_student(
         target_companies=[],
         tech_skills=[],
     )
+    new_settings = UserSettings(user_id=new_user.id)
     db.add(new_profile)
+    db.add(new_settings)
     await db.commit()
     await db.refresh(new_user)
 
-    # Issue JWT token inside HTTP-only cookie
-    token = create_access_token(user_id=str(new_user.id))
+    # Persist session and issue bound JWT token inside HTTP-only cookie
+    _, token = await create_user_session(db=db, user=new_user, request=request)
     set_auth_cookie(response, token)
 
     return new_user
@@ -136,6 +150,7 @@ async def register_student(
 @router.post("/login", response_model=UserOut)
 async def login_student(
     payload: UserLogin,
+    request: Request,
     response: Response,
     db: AsyncSession = Depends(get_db),
 ):
@@ -148,15 +163,46 @@ async def login_student(
             detail="Invalid email or password.",
         )
 
-    # Issue JWT token inside HTTP-only cookie
-    token = create_access_token(user_id=str(user.id))
+    if getattr(user, "account_status", "active") != "active":
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="This account is inactive.",
+        )
+
+    # Persist session and issue bound JWT token inside HTTP-only cookie
+    _, token = await create_user_session(db=db, user=user, request=request)
     set_auth_cookie(response, token)
 
     return user
 
 
 @router.post("/logout", response_model=MessageResponse)
-async def logout_student(response: Response):
+async def logout_student(
+    request: Request,
+    response: Response,
+    db: AsyncSession = Depends(get_db),
+):
+    token = extract_token_from_request(request)
+    if token:
+        try:
+            payload = jwt.decode(
+                token,
+                settings.SECRET_KEY,
+                algorithms=[settings.ALGORITHM],
+                options={"verify_exp": False},
+            )
+            jti_str = payload.get("jti")
+            if jti_str:
+                session_uuid = uuid.UUID(str(jti_str))
+                await db.execute(
+                    update(UserSession)
+                    .where(UserSession.id == session_uuid)
+                    .values(is_revoked=True, revoked_at=datetime.now(timezone.utc))
+                )
+                await db.commit()
+        except Exception:
+            pass
+
     response.delete_cookie(
         key=settings.COOKIE_NAME,
         samesite=settings.COOKIE_SAMESITE,
@@ -174,12 +220,15 @@ async def get_current_student(current_user: User = Depends(get_current_user)):
 @router.post("/change-password", response_model=MessageResponse)
 async def change_student_password(
     payload: ChangePasswordRequest,
+    request: Request,
+    response: Response,
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
 ):
     """
     Authenticated account-management flow to change the user's password.
-    Requires verifying the existing password before updating.
+    Requires verifying the existing password before updating, revokes all prior
+    sessions/tokens, and rotates the current browser session safely.
     """
     if not verify_password(payload.current_password, current_user.password_hash):
         raise HTTPException(
@@ -187,9 +236,29 @@ async def change_student_password(
             detail="Incorrect current password. Please verify and try again.",
         )
 
-    current_user.password_hash = hash_password(payload.new_password)
+    if payload.confirm_password is not None and payload.new_password != payload.confirm_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password and confirmation do not match.",
+        )
 
-    # Invalidate any pending password reset tokens for this user
+    if payload.new_password == payload.current_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="New password must be different from your current password.",
+        )
+
+    now = datetime.now(timezone.utc)
+    current_user.password_hash = hash_password(payload.new_password)
+    current_user.token_version = int(getattr(current_user, "token_version", 1) or 1) + 1
+    current_user.updated_at = now
+
+    # Revoke all prior active sessions and password reset tokens for this user
+    await db.execute(
+        update(UserSession)
+        .where(UserSession.user_id == current_user.id, UserSession.is_revoked == False)  # noqa: E712
+        .values(is_revoked=True, revoked_at=now)
+    )
     await db.execute(
         update(PasswordResetToken)
         .where(PasswordResetToken.user_id == current_user.id)
@@ -197,6 +266,11 @@ async def change_student_password(
     )
 
     await db.commit()
+    await db.refresh(current_user)
+
+    # Rotate current cookie onto a fresh session bound to the new token_version
+    _, new_token = await create_user_session(db=db, user=current_user, request=request)
+    set_auth_cookie(response, new_token)
 
     return {"message": "Your password has been changed successfully."}
 
@@ -323,9 +397,17 @@ async def dev_reset_password(
             detail="Identity verification failed: The provided full name does not match the registered account details.",
         )
 
-    # Securely hash and update user password
+    # Securely hash and update user password + revoke active sessions
+    now = datetime.now(timezone.utc)
     user.password_hash = hash_password(payload.new_password)
+    user.token_version = int(getattr(user, "token_version", 1) or 1) + 1
+    user.updated_at = now
 
+    await db.execute(
+        update(UserSession)
+        .where(UserSession.user_id == user.id, UserSession.is_revoked == False)  # noqa: E712
+        .values(is_revoked=True, revoked_at=now)
+    )
     # Invalidate all pending tokens for this user
     await db.execute(
         update(PasswordResetToken)
@@ -425,9 +507,17 @@ async def complete_password_reset(
             detail="The user account associated with this token was not found.",
         )
 
-    # Securely hash and update user password
+    # Securely hash and update user password + revoke active sessions
+    now = datetime.now(timezone.utc)
     user.password_hash = hash_password(payload.new_password)
+    user.token_version = int(getattr(user, "token_version", 1) or 1) + 1
+    user.updated_at = now
 
+    await db.execute(
+        update(UserSession)
+        .where(UserSession.user_id == user.id, UserSession.is_revoked == False)  # noqa: E712
+        .values(is_revoked=True, revoked_at=now)
+    )
     # Mark this token and any other pending tokens for this user as used
     token_record.used = True
     await db.execute(

@@ -690,37 +690,61 @@ def verify_docker_daemon_and_image(
     cli_env = _build_docker_cli_env()
     creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0
 
-    try:
-        daemon_res = subprocess.run(
-            ["docker", "info", "--format", "{{.ServerVersion}}"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=5.0,
-            check=False,
-            env=cli_env,
-            creationflags=creationflags,
-        )
-    except (FileNotFoundError, OSError) as exc:
-        return False, f"Docker CLI unavailable: {exc}"
-    except subprocess.TimeoutExpired:
+    daemon_res = None
+    last_timeout = False
+    for attempt in range(3):
+        try:
+            daemon_res = subprocess.run(
+                ["docker", "info", "--format", "{{.ServerVersion}}"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=12.0,
+                check=False,
+                env=cli_env,
+                creationflags=creationflags,
+            )
+            last_timeout = False
+            if daemon_res.returncode == 0:
+                break
+        except (FileNotFoundError, OSError) as exc:
+            return False, f"Docker CLI unavailable: {exc}"
+        except subprocess.TimeoutExpired:
+            last_timeout = True
+        if attempt < 2:
+            time.sleep(1.5 * (attempt + 1))
+
+    if last_timeout or daemon_res is None:
         return False, "Docker daemon health check timed out."
 
     if daemon_res.returncode != 0:
         err = (daemon_res.stderr or b"").decode("utf-8", errors="replace").strip()
         return False, f"Docker daemon is not reachable: {err or 'unknown error'}"
 
-    try:
-        inspect_res = subprocess.run(
-            ["docker", "image", "inspect", image_tag, "--format", "{{.Id}}|{{json .RepoDigests}}|{{.Config.User}}"],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            timeout=5.0,
-            check=False,
-            env=cli_env,
-            creationflags=creationflags,
-        )
-    except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
-        return False, f"Failed to inspect local sandbox image '{image_tag}': {exc}"
+    inspect_res = None
+    for attempt in range(2):
+        try:
+            inspect_res = subprocess.run(
+                ["docker", "image", "inspect", image_tag, "--format", "{{.Id}}|{{json .RepoDigests}}|{{.Config.User}}"],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                timeout=12.0,
+                check=False,
+                env=cli_env,
+                creationflags=creationflags,
+            )
+            if inspect_res.returncode == 0:
+                break
+            inspect_err = (inspect_res.stderr or b"").decode("utf-8", errors="replace").lower()
+            if "no such image" in inspect_err or attempt == 1:
+                break
+            time.sleep(1.5)
+        except (FileNotFoundError, OSError, subprocess.TimeoutExpired) as exc:
+            if attempt == 1:
+                return False, f"Failed to inspect local sandbox image '{image_tag}': {exc}"
+            time.sleep(1.5)
+
+    if inspect_res is None:
+        return False, f"Failed to inspect local sandbox image '{image_tag}'."
 
     if inspect_res.returncode != 0:
         return False, f"Required local sandbox image '{image_tag}' is missing (auto-pull disabled)."

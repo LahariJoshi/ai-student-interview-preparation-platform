@@ -94,3 +94,24 @@ body {
   background-color: #0D3557;
   box-shadow: 0 4px 12px rgba(18, 62, 99, 0.35);
 }
+
+html.reduced-motion *,
+html.reduced-motion *::before,
+html.reduced-motion *::after {
+  animation-duration: 0.001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.001ms !important;
+  scroll-behavior: auto !important;
+}
+
+html.high-contrast {
+  --border-color: #64748B;
+}
+
+html.dark.high-contrast {
+  --border-color: #475569;
+}
+
+html.compact-mode main {
+  font-size: 0.94rem;
+}

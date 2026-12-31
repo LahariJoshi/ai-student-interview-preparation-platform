@@ -404,7 +404,7 @@ export default function InterviewHistoryPage() {
             </div>
             <h3 className="text-sm font-bold text-[#202B38]">No Mock Interviews Yet</h3>
             <p className="text-[#8993A0] text-xs max-w-sm mx-auto">
-              You haven't practiced any mock interviews so far. Configure your first personalized interview to test your placement readiness.
+              You haven&apos;t practiced any mock interviews so far. Configure your first personalized interview to test your placement readiness.
             </p>
             <Link
               href="/interview"

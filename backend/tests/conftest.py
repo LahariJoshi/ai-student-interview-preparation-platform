@@ -29,6 +29,7 @@ from app.modules.coding.services.evaluation_service import (
 from app.modules.resume.services.ollama_concurrency import (
     reset_resume_ollama_coordinator,
 )
+from app.modules.interview.services.ollama_provider import close_shared_interview_ollama_clients
 from app.modules.resume.services.llm.client import close_shared_resume_ollama_clients
 from app.modules.resume.services.llm.warmup import stop_resume_ollama_warmup
 
@@ -75,6 +76,7 @@ async def setup_database():
             ollama_patch.stop()
         await stop_resume_ollama_warmup()
         await close_shared_resume_ollama_clients()
+        await close_shared_interview_ollama_clients()
         reset_coding_rate_limiter()
         reset_resume_ollama_coordinator()
         # Allow any just-finishing reaper pass to settle cleanly before stopping reaper thread

@@ -12,6 +12,7 @@ import json
 import logging
 import re
 import time
+import weakref
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -37,21 +38,37 @@ from app.modules.interview.services.provider import (
 
 logger = logging.getLogger(__name__)
 
-_shared_clients: Dict[int, httpx.AsyncClient] = {}
+_shared_clients: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, httpx.AsyncClient
+] = weakref.WeakKeyDictionary()
 
 
 def _get_shared_ollama_client(timeout_seconds: float) -> httpx.AsyncClient:
     """Return a reusable AsyncClient bound to the current event loop."""
     try:
-        loop_id = id(asyncio.get_running_loop())
+        loop = asyncio.get_running_loop()
     except RuntimeError:
         return httpx.AsyncClient(timeout=timeout_seconds)
 
-    client = _shared_clients.get(loop_id)
+    client = _shared_clients.get(loop)
     if client is None or client.is_closed:
         client = httpx.AsyncClient(timeout=timeout_seconds)
-        _shared_clients[loop_id] = client
+        _shared_clients[loop] = client
     return client
+
+
+async def close_shared_interview_ollama_clients() -> None:
+    """Close any pooled interview Ollama httpx.AsyncClient bound to the current loop."""
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return
+    client = _shared_clients.pop(loop, None)
+    if client is not None and not client.is_closed:
+        try:
+            await client.aclose()
+        except Exception as exc:
+            logger.debug("Error closing shared interview Ollama HTTP client: %s", exc)
 
 
 class OllamaQuestionItem(BaseModel):

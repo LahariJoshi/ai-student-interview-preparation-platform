@@ -20,7 +20,9 @@ class UserOut(BaseModel):
     email: EmailStr
     full_name: str
     role: str
+    account_status: str = "active"
     created_at: datetime
+    updated_at: Optional[datetime] = None
 
     model_config = ConfigDict(from_attributes=True)
 
@@ -59,3 +61,4 @@ class DevResetPasswordRequest(BaseModel):
 class ChangePasswordRequest(BaseModel):
     current_password: str = Field(..., min_length=1, description="Current student password")
     new_password: str = Field(..., min_length=6, description="New password must be at least 6 characters")
+    confirm_password: Optional[str] = Field(None, description="Optional confirmation matching new_password")

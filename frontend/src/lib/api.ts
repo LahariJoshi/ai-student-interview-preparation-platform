@@ -128,3 +128,38 @@ export async function apiFetch<T>(endpoint: string, options: RequestInit = {}): 
 
   return parsedBody as T;
 }
+
+export async function apiUpload<T>(endpoint: string, formData: FormData): Promise<T> {
+  const response = await fetch(`${getApiBaseUrl()}${endpoint}`, {
+    method: "POST",
+    body: formData,
+    credentials: "include",
+    cache: "no-store",
+  });
+
+  const rawText = await response.text().catch(() => "");
+  let parsedBody: any = null;
+  let hasValidJson = false;
+  if (rawText.trim().length > 0) {
+    try {
+      parsedBody = JSON.parse(rawText);
+      hasValidJson = true;
+    } catch {
+      hasValidJson = false;
+    }
+  }
+
+  if (!response.ok) {
+    let errorMessage = response.statusText || `Upload failed with status ${response.status}.`;
+    if (hasValidJson && parsedBody && typeof parsedBody === "object" && "detail" in parsedBody) {
+      if (typeof parsedBody.detail === "string") {
+        errorMessage = parsedBody.detail;
+      } else {
+        errorMessage = JSON.stringify(parsedBody.detail);
+      }
+    }
+    throw new ApiError(errorMessage, response.status, hasValidJson ? parsedBody : undefined);
+  }
+
+  return parsedBody as T;
+}

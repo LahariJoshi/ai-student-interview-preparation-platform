@@ -13,7 +13,7 @@ interface HeaderProps {
 }
 
 export default function Header({ onMenuToggle, title, subtitle }: HeaderProps) {
-  const { user } = useAuth();
+  const { user, avatarUrl } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [greeting, setGreeting] = useState("Welcome");
 
@@ -77,8 +77,16 @@ export default function Header({ onMenuToggle, title, subtitle }: HeaderProps) {
             href="/profile"
             className="flex items-center gap-2.5 p-1.5 pr-3 rounded-full bg-white dark:bg-[#111F31] hover:bg-slate-50 dark:hover:bg-[#172A42] border border-[#E5E9EF] dark:border-[#1E324B] shadow-sm transition"
           >
-            <div className="w-8 h-8 rounded-full bg-[#123E63] flex items-center justify-center text-white text-xs font-bold uppercase">
-              {firstName.charAt(0)}
+            <div className="w-8 h-8 rounded-full bg-[#123E63] flex items-center justify-center text-white text-xs font-bold uppercase overflow-hidden">
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt={user.full_name}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                firstName.charAt(0)
+              )}
             </div>
             <span className="text-xs font-semibold text-[#202B38] dark:text-slate-100 hidden sm:inline-block max-w-[120px] truncate">
               {user.full_name}

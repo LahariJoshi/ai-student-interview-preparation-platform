@@ -439,7 +439,7 @@ async def delete_test_case(
 async def get_all_topics(db: AsyncSession) -> List[str]:
     """Retrieve all unique topics currently in the database."""
     result = await db.execute(
-        select(distinct(CodingQuestion.topic)).order_by(CodingQuestion.topic)
+        select(CodingQuestion.topic).distinct().order_by(CodingQuestion.topic)
     )
     return [row[0] for row in result.all() if row[0]]
 

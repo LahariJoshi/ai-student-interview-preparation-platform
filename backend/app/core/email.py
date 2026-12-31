@@ -175,3 +175,38 @@ The InterviewReady AI Team
         text_content,
         html_content,
     )
+
+
+async def send_email_change_verification_email(
+    to_email: str,
+    recipient_name: str,
+    verify_link: str,
+    expires_in_minutes: int = 15,
+) -> None:
+    """Send a verification link to confirm updating a student account's email address."""
+    if not is_email_configured():
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Email delivery service (SMTP) is not configured on this server.",
+        )
+
+    subject = "InterviewReady AI — Verify Your New Email Address"
+    text_content = (
+        f"Hello {recipient_name},\n\n"
+        f"We received a request to change your InterviewReady AI account email to {to_email}.\n"
+        f"Verify this change within {expires_in_minutes} minutes:\n{verify_link}\n\n"
+        "If you did not request this change, please change your password immediately.\n"
+    )
+    html_content = (
+        f"<p>Hello {recipient_name},</p>"
+        f"<p>We received a request to change your InterviewReady AI account email to <strong>{to_email}</strong>.</p>"
+        f"<p><a href=\"{verify_link}\">Verify New Email Address</a> (valid for {expires_in_minutes} minutes).</p>"
+        "<p>If you did not request this change, ignore this message and review your security settings.</p>"
+    )
+    await asyncio.to_thread(
+        _send_smtp_sync,
+        to_email,
+        subject,
+        text_content,
+        html_content,
+    )

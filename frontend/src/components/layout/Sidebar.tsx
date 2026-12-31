@@ -24,7 +24,7 @@ interface SidebarProps {
 
 export default function Sidebar({ isOpen, onClose }: SidebarProps) {
   const pathname = usePathname();
-  const { user, logout } = useAuth();
+  const { user, avatarUrl, logout } = useAuth();
 
   const navItems = [
     { label: "Home", href: "/", icon: Home },
@@ -70,11 +70,19 @@ export default function Sidebar({ isOpen, onClose }: SidebarProps) {
               </button>
             )}
 
-            {/* Circular Profile Avatar with White User Icon (From Reference Image) */}
-            <div className="w-20 h-20 rounded-full bg-[#123E63] border-4 border-[#1E5685] flex items-center justify-center shadow-lg mb-3">
-              <div className="w-14 h-14 rounded-full bg-white flex items-center justify-center text-[#0D3557]">
-                <User className="w-8 h-8 stroke-[2.2]" />
-              </div>
+            {/* Circular Profile Avatar */}
+            <div className="w-20 h-20 rounded-full bg-[#123E63] border-4 border-[#1E5685] flex items-center justify-center shadow-lg mb-3 overflow-hidden">
+              {avatarUrl ? (
+                <img
+                  src={avatarUrl}
+                  alt={user?.full_name || "Student avatar"}
+                  className="w-full h-full object-cover"
+                />
+              ) : (
+                <div className="w-14 h-14 rounded-full bg-white flex items-center justify-center text-[#0D3557]">
+                  <User className="w-8 h-8 stroke-[2.2]" />
+                </div>
+              )}
             </div>
 
             {/* User Name in Bold Uppercase & Email (Matching Reference Image) */}

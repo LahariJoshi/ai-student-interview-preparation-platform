@@ -1,5 +1,6 @@
 import sys
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 if sys.platform == "win32":
@@ -13,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.core.config import settings
 from app.modules.auth.router import router as auth_router
 from app.modules.profile.router import router as profile_router
+from app.modules.settings.router import router as settings_router
 from app.modules.resume.router import router as resume_router
 from app.modules.ats.router import router as ats_router
 from app.modules.coding.router import router as coding_router
@@ -28,11 +30,27 @@ async def lifespan(app: FastAPI):
     Coordinates Resume/ATS Ollama warm-up first and SentenceTransformer ATS prewarm
     second (non-blocking) to avoid CPU and memory contention at boot.
     """
+    from app.modules.interview.services.ollama_provider import (
+        close_shared_interview_ollama_clients,
+    )
     from app.modules.resume.services.llm.client import close_shared_resume_ollama_clients
     from app.modules.resume.services.llm.warmup import (
         start_resume_ollama_warmup,
         stop_resume_ollama_warmup,
     )
+
+    if not settings.is_development():
+        startup_logger = logging.getLogger("app.startup")
+        if settings.SECRET_KEY == "SUPER_SECRET_KEY_FOR_JWT_DEV_MODE_CHANGE_IN_PROD_123456789":
+            startup_logger.warning(
+                "SECURITY WARNING: Default development SECRET_KEY is active in non-development ENVIRONMENT=%s.",
+                settings.ENVIRONMENT,
+            )
+        if not settings.COOKIE_SECURE:
+            startup_logger.warning(
+                "SECURITY WARNING: COOKIE_SECURE is False in non-development ENVIRONMENT=%s.",
+                settings.ENVIRONMENT,
+            )
 
     ollama_task = None
     try:
@@ -73,6 +91,7 @@ async def lifespan(app: FastAPI):
                 pass
         await stop_resume_ollama_warmup()
         await close_shared_resume_ollama_clients()
+        await close_shared_interview_ollama_clients()
         try:
             from app.modules.coding.services.evaluation_service import stop_quarantine_reaper
 
@@ -107,6 +126,7 @@ app.add_middleware(
 # Mount Routers under /api/v1
 app.include_router(auth_router, prefix=settings.API_V1_STR)
 app.include_router(profile_router, prefix=settings.API_V1_STR)
+app.include_router(settings_router, prefix=settings.API_V1_STR)
 app.include_router(resume_router, prefix=settings.API_V1_STR)
 app.include_router(ats_router, prefix=settings.API_V1_STR)
 app.include_router(coding_router, prefix=settings.API_V1_STR)

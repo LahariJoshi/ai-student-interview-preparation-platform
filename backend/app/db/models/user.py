@@ -1,12 +1,13 @@
 import uuid
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional, List
-from sqlalchemy import String, DateTime, UUID
+from sqlalchemy import String, DateTime, UUID, Integer
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import Base
 
 if TYPE_CHECKING:
     from app.db.models.profile import Profile
+    from app.db.models.settings import UserSettings, UserSession, EmailChangeRequest
     from app.db.models.resume import Resume
     from app.db.models.resume_analysis import ResumeAnalysis
     from app.db.models.job_description import JobDescription
@@ -31,12 +32,29 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
     full_name: Mapped[str] = mapped_column(String(255), nullable=False)
     role: Mapped[str] = mapped_column(String(50), default="student", nullable=False)
+    account_status: Mapped[str] = mapped_column(String(30), default="active", nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, default=1, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+    updated_at: Mapped[Optional[datetime]] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=True,
     )
 
     profile: Mapped[Optional["Profile"]] = relationship(
         "Profile", back_populates="user", cascade="all, delete-orphan", uselist=False
+    )
+    settings: Mapped[Optional["UserSettings"]] = relationship(
+        "UserSettings", back_populates="user", cascade="all, delete-orphan", uselist=False
+    )
+    sessions: Mapped[List["UserSession"]] = relationship(
+        "UserSession", back_populates="user", cascade="all, delete-orphan"
+    )
+    email_change_requests: Mapped[List["EmailChangeRequest"]] = relationship(
+        "EmailChangeRequest", back_populates="user", cascade="all, delete-orphan"
     )
     resumes: Mapped[List["Resume"]] = relationship(
         "Resume", back_populates="user", cascade="all, delete-orphan"
