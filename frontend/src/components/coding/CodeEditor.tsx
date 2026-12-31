@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect, useRef } from "react";
+import React, { useState, useEffect, useRef, useCallback } from "react";
 import { ProgrammingLanguage } from "@/types/coding";
 import {
   Play,
@@ -135,11 +135,14 @@ export default function CodeEditor({
 
   const getDraftKey = (qId: string, lang: string) => `prepai_coding_draft_v1_${qId}_${lang}`;
 
-  const getStarterForLang = (lang: string) => {
-    const starter = starterCodeMap[lang];
-    if (starter && starter.trim()) return starter;
-    return SUPPORTED_LANGUAGES.find((l) => l.value === lang)?.defaultCode || "";
-  };
+  const getStarterForLang = useCallback(
+    (lang: string) => {
+      const starter = starterCodeMap[lang];
+      if (starter && starter.trim()) return starter;
+      return SUPPORTED_LANGUAGES.find((l) => l.value === lang)?.defaultCode || "";
+    },
+    [starterCodeMap]
+  );
 
   const codeRef = useRef(code);
   const langRef = useRef(selectedLanguage);
@@ -188,7 +191,7 @@ export default function CodeEditor({
     } catch {}
     setCode(getStarterForLang(selectedLanguage));
     setDraftSavedAt(null);
-  }, [questionId, selectedLanguage, starterCodeMap]);
+  }, [questionId, selectedLanguage, getStarterForLang]);
 
   useEffect(() => {
     if (!questionId) return;
@@ -206,7 +209,7 @@ export default function CodeEditor({
       } catch {}
     }, 400);
     return () => window.clearTimeout(timer);
-  }, [code, questionId, selectedLanguage, starterCodeMap]);
+  }, [code, questionId, selectedLanguage, getStarterForLang]);
 
   useEffect(() => {
     const lines = (code.match(/\n/g) || []).length + 1;

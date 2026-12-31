@@ -9,9 +9,12 @@ if sys.platform == "win32":
     except Exception:
         pass
 
-from fastapi import FastAPI
+from fastapi import Depends, FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
+from app.core.database import get_db
 from app.modules.auth.router import router as auth_router
 from app.modules.profile.router import router as profile_router
 from app.modules.settings.router import router as settings_router
@@ -108,12 +111,28 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS Middleware (crucial for credentialed HTTP-Only cookies)
-origins = [
-    settings.FRONTEND_URL,
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-]
+@app.middleware("http")
+async def add_security_headers(request: Request, call_next):
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    return response
+
+
+# CORS Middleware (registered last so it wraps responses & errors outermost)
+if settings.is_development():
+    origins = list(
+        dict.fromkeys(
+            [
+                settings.FRONTEND_URL,
+                "http://localhost:3000",
+                "http://127.0.0.1:3000",
+            ]
+        )
+    )
+else:
+    origins = [settings.FRONTEND_URL]
 
 app.add_middleware(
     CORSMiddleware,
@@ -142,4 +161,14 @@ async def root():
         "app": settings.PROJECT_NAME,
         "version": "1.0.0",
         "docs": "/docs",
+    }
+
+
+@app.get("/health")
+async def health_check(db: AsyncSession = Depends(get_db)):
+    await db.execute(text("SELECT 1"))
+    return {
+        "status": "healthy",
+        "database": "ok",
+        "environment": settings.ENVIRONMENT,
     }

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
@@ -37,18 +37,7 @@ export default function InterviewResultsPage() {
   const [isLoading, setIsLoading] = useState(true);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  useEffect(() => {
-    if (!authLoading && !user) {
-      router.push("/login");
-      return;
-    }
-
-    if (sessionId) {
-      fetchResults();
-    }
-  }, [sessionId, user, authLoading]);
-
-  const fetchResults = async () => {
+  const fetchResults = useCallback(async () => {
     setIsLoading(true);
     try {
       const data = await apiFetch<InterviewResultsResponse>(`/interviews/sessions/${sessionId}/results`);
@@ -58,7 +47,18 @@ export default function InterviewResultsPage() {
     } finally {
       setIsLoading(false);
     }
-  };
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (!authLoading && !user) {
+      router.push("/login");
+      return;
+    }
+
+    if (sessionId) {
+      fetchResults();
+    }
+  }, [sessionId, user, authLoading, fetchResults, router]);
 
   if (authLoading || isLoading) {
     return (

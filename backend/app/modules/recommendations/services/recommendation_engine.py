@@ -5,6 +5,7 @@ from typing import Dict, List, Any, Optional, Tuple
 
 from fastapi import HTTPException, status as http_status
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -484,7 +485,48 @@ async def _sync_learning_milestones(
         )
 
     if newly_added:
-        await db.commit()
+        try:
+            await db.commit()
+        except IntegrityError:
+            await db.rollback()
+            existing_rows = (
+                await db.execute(
+                    select(UserLearningMilestone).where(
+                        UserLearningMilestone.user_id == user_id
+                    )
+                )
+            ).scalars().all()
+            db_earned = {row.milestone_key: row for row in existing_rows}
+            for m_key, title, desc, cat, is_earned, _ in definitions:
+                if is_earned and m_key not in db_earned:
+                    try:
+                        async with db.begin_nested():
+                            ms = UserLearningMilestone(
+                                user_id=user_id,
+                                milestone_key=m_key,
+                                title=title,
+                                description=desc,
+                                category=cat,
+                                earned_at=now_utc,
+                            )
+                            db.add(ms)
+                            await db.flush()
+                        db_earned[m_key] = ms
+                    except IntegrityError:
+                        pass
+            await db.commit()
+            existing_rows = (
+                await db.execute(
+                    select(UserLearningMilestone).where(
+                        UserLearningMilestone.user_id == user_id
+                    )
+                )
+            ).scalars().all()
+            db_earned = {row.milestone_key: row for row in existing_rows}
+            for item in out:
+                if item.milestone_key in db_earned:
+                    item.earned = True
+                    item.earned_at = db_earned[item.milestone_key].earned_at
 
     return out
 

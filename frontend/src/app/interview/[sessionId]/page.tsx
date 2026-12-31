@@ -105,18 +105,7 @@ export default function ActiveInterviewRoom() {
     };
   }, [isSubmittingAnswer]);
 
-  useEffect(() => {
-    if (!authLoading && !user) {
-      router.push("/login");
-      return;
-    }
-
-    if (sessionId) {
-      fetchSessionAndQuestion();
-    }
-  }, [sessionId, user, authLoading]);
-
-  const fetchSessionAndQuestion = async () => {
+  const fetchSessionAndQuestion = useCallback(async () => {
     setIsFetchingSession(true);
     setErrorMsg(null);
     try {
@@ -135,7 +124,18 @@ export default function ActiveInterviewRoom() {
     } finally {
       setIsFetchingSession(false);
     }
-  };
+  }, [sessionId, router]);
+
+  useEffect(() => {
+    if (!authLoading && !user) {
+      router.push("/login");
+      return;
+    }
+
+    if (sessionId) {
+      fetchSessionAndQuestion();
+    }
+  }, [sessionId, user, authLoading, fetchSessionAndQuestion, router]);
 
   const handleVoiceTranscriptReady = (
     transcript: string,

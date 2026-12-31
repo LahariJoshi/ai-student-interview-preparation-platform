@@ -108,22 +108,21 @@ export default function SkillDevelopmentChart({
       ? (calendarInfo.first_weekday + 1) % 7
       : jsFirstWeekday;
 
+  const activeDays = calendarInfo?.active_days;
   const activeMap = new Map<number, CalendarActivityDay>();
-  if (calendarInfo?.active_days) {
-    calendarInfo.active_days.forEach((ad) => {
+  if (activeDays) {
+    activeDays.forEach((ad) => {
       activeMap.set(ad.day, ad);
     });
   }
 
+  const latestActiveDay =
+    activeDays && activeDays.length > 0 ? activeDays[activeDays.length - 1].day : null;
+
   // Auto-select latest active day in the month when month changes, or clear if empty
   useEffect(() => {
-    if (calendarInfo?.active_days && calendarInfo.active_days.length > 0) {
-      const latest = calendarInfo.active_days[calendarInfo.active_days.length - 1];
-      setSelectedDay(latest.day);
-    } else {
-      setSelectedDay(null);
-    }
-  }, [year, month, calendarInfo?.active_days?.length]);
+    setSelectedDay(latestActiveDay);
+  }, [year, month, latestActiveDay]);
 
   const handlePrevMonth = () => {
     if (!onMonthChange) return;
