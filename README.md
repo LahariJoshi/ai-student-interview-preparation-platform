@@ -322,7 +322,7 @@ Mounted routers under `/api/v1`: `/auth`, `/profile`, `/settings`, `/resume`, `/
 
 ## Author, Dataset Attribution, and License
 
-- **Author:** Lahari Joshi
+- **Author:** Krishna Lahari Joshi
 - **Repository:** `https://github.com/LahariJoshi/ai-student-interview-preparation-platform`
 
 ### Coding Dataset Attribution (`codeparrot/apps`)
