@@ -521,3 +521,130 @@ test("DASH-017: RecommendationsPage and RecommendationCard use canonical types w
   assert.match(cardSrc, /item\.questions_solved/);
   assert.match(cardSrc, /item\.questions_attempted/);
 });
+
+
+test("PerformanceDimensionsChart renders real 0-100% dimensions, Pending states, empty state, and loading state", () => {
+  const { default: PerformanceDimensionsChart } = loadTsxModule(
+    "src/components/dashboard/PerformanceDimensionsChart.tsx"
+  );
+
+  const loadingHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(PerformanceDimensionsChart, {
+      metrics: null,
+      isLoading: true,
+    })
+  );
+  assert.match(loadingHtml, /animate-pulse/);
+
+  const emptyHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(PerformanceDimensionsChart, {
+      metrics: {
+        ats_score: null,
+        ats_source: null,
+        resume_quality_score: null,
+        coding_solved: 0,
+        coding_total: 500,
+        coding_attempted: 0,
+        coding_solve_rate: 0,
+        coding_accuracy: null,
+        interview_count: 0,
+        interview_avg_score: null,
+        interview_communication_avg: null,
+        interview_voice_fluency_avg: null,
+        readiness_score: 0,
+      },
+      isLoading: false,
+    })
+  );
+  assert.match(emptyHtml, /No Diagnostic Scores Recorded Yet/);
+  assert.match(emptyHtml, /href="\/resume"/);
+  assert.match(emptyHtml, /href="\/coding"/);
+  assert.match(emptyHtml, /href="\/interview"/);
+
+  const populatedHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(PerformanceDimensionsChart, {
+      isLoading: false,
+      metrics: {
+        ats_score: 78,
+        ats_source: "ats_analysis",
+        resume_quality_score: 85,
+        coding_solved: 5,
+        coding_total: 500,
+        coding_attempted: 7,
+        coding_solve_rate: 1.0,
+        coding_accuracy: 71.4,
+        interview_count: 3,
+        interview_avg_score: 82,
+        interview_communication_avg: 79,
+        interview_voice_fluency_avg: null,
+        readiness_score: 54.6,
+      },
+    })
+  );
+  assert.match(populatedHtml, /Performance Dimensions/);
+  assert.match(populatedHtml, /Resume ATS Match/);
+  assert.match(populatedHtml, /78%/);
+  assert.match(populatedHtml, /Resume Quality/);
+  assert.match(populatedHtml, /85%/);
+  assert.match(populatedHtml, /Coding Attempt Accuracy/);
+  assert.match(populatedHtml, /71%/);
+  assert.match(populatedHtml, /5\/7 attempted solved · 1\.0% of 500 bank/);
+  assert.match(populatedHtml, /Mock Interview Delivery/);
+  assert.match(populatedHtml, /82%/);
+  assert.match(populatedHtml, /Interview Communication/);
+  assert.match(populatedHtml, /79%/);
+  assert.match(populatedHtml, /Voice Fluency/);
+  assert.match(populatedHtml, /Pending/);
+});
+
+test("DashboardPage balances left analysis column with PerformanceDimensionsChart alongside ReadinessSidePanel", () => {
+  const dashSrc = fs.readFileSync(
+    path.join(frontendRoot, "src/app/dashboard/page.tsx"),
+    "utf-8"
+  );
+  assert.match(dashSrc, /import PerformanceDimensionsChart from/);
+  assert.match(dashSrc, /lg:col-span-8 flex flex-col gap-6 min-w-0/);
+  assert.match(dashSrc, /<PerformanceDimensionsChart/);
+  assert.match(dashSrc, /<ReadinessSidePanel/);
+});
+
+test("MetricCards and ReadinessSidePanel distinguish Attempt Accuracy from Coding Bank Solve Rate", () => {
+  const { default: MetricCards } = loadTsxModule("src/components/dashboard/MetricCards.tsx");
+  const { default: ReadinessSidePanel } = loadTsxModule("src/components/dashboard/ReadinessSidePanel.tsx");
+
+  const cardsHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(MetricCards, {
+      isLoading: false,
+      data: {
+        atsScore: 66.3,
+        resumeQualityScore: 77.1,
+        codingSolved: 7,
+        codingTotal: 500,
+        codingAttempted: 9,
+        codingSolveRate: 1.4,
+        codingAccuracy: 77.8,
+        interviewCount: 17,
+        interviewAvgScore: 19.2,
+        readinessScore: 27.1,
+      },
+    })
+  );
+  assert.match(cardsHtml, /Attempt Accuracy:\s*78%/);
+  assert.match(cardsHtml, /9 attempted/);
+  assert.doesNotMatch(cardsHtml, /Solve Rate:/);
+
+  const sideHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(ReadinessSidePanel, {
+      score: 27.1,
+      atsScore: 66.3,
+      resumeQualityScore: 77.1,
+      codingSolveRate: 1.4,
+      codingAccuracy: 77.8,
+      interviewScore: 19.2,
+      isLoading: false,
+    })
+  );
+  assert.match(sideHtml, /Coding Bank Solve Rate/);
+  assert.match(sideHtml, /35% weight · 78% attempted solved/);
+  assert.match(sideHtml, /1\.4%/);
+});

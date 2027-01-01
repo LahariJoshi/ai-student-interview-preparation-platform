@@ -1915,7 +1915,7 @@ async def _compile_and_prepare_session(preflight: _ExecutionPreflight) -> _Prepa
                 language="java",
                 cmd=compile_cmd,
                 work_dir=str(build_dir),
-                timeout_sec=10.0,
+                timeout_sec=20.0,
                 max_output_bytes=settings.CODING_MAX_OUTPUT_BYTES,
                 stage="compile",
                 readonly_src_dir=str(src_dir),

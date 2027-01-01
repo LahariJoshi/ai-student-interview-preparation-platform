@@ -118,20 +118,20 @@ export default function PreparationProgressChart({
       {/* Main Chart Area */}
       <div className="relative w-full pt-5 pb-2">
         {isLoading ? (
-          <div className="h-[190px] flex items-center justify-center text-xs text-[#8993A0] dark:text-slate-400 animate-pulse">
+          <div className="h-[210px] flex items-center justify-center text-xs text-[#8993A0] dark:text-slate-400 animate-pulse">
             Loading assessment telemetry...
           </div>
         ) : (
           <div className="flex items-start">
             {/* Y-Axis Labels (including 0%) */}
-            <div className="flex flex-col justify-between h-[190px] text-[10px] text-[#8993A0] dark:text-slate-400 pr-3 select-none pb-6 text-right min-w-[34px]">
+            <div className="flex flex-col justify-between h-[210px] text-[10px] text-[#8993A0] dark:text-slate-400 pr-3 select-none pb-6 text-right min-w-[34px]">
               {yTicks.map((tick) => (
                 <span key={tick}>{tick}%</span>
               ))}
             </div>
 
             {/* Chart Graphic Area */}
-            <div className="relative flex-1 h-[190px] pb-6 flex flex-col justify-between">
+            <div className="relative flex-1 h-[210px] pb-6 flex flex-col justify-between min-w-0">
               {/* Background Grid Lines */}
               <div className="absolute inset-x-0 top-0 bottom-6 flex flex-col justify-between pointer-events-none">
                 {yTicks.map((tick) => (
@@ -147,16 +147,22 @@ export default function PreparationProgressChart({
               </div>
 
               {/* Bars Container */}
-              <div className="relative z-10 h-full flex items-end justify-between px-2 sm:px-4">
+              <div className="relative z-10 h-full flex items-end justify-between px-1 sm:px-4">
                 {barData.map((item, idx) => {
                   const navyHeight = Math.min(100, Math.max(0, item.codingPct));
                   const orangeHeight = Math.min(100, Math.max(0, item.interviewPct));
                   const isHovered = hoveredIndex === idx;
+                  const tooltipAlign =
+                    idx === 0
+                      ? "left-0 items-start"
+                      : idx === barData.length - 1
+                      ? "right-0 items-end"
+                      : "items-center";
 
                   return (
                     <div
                       key={`${item.label}-${idx}`}
-                      className="relative flex flex-col items-center h-full justify-end group cursor-pointer flex-1"
+                      className="relative flex flex-col items-center h-full justify-end group cursor-pointer flex-1 focus:outline-none"
                       onMouseEnter={() => setHoveredIndex(idx)}
                       onMouseLeave={() => setHoveredIndex(null)}
                       onFocus={() => setHoveredIndex(idx)}
@@ -166,13 +172,13 @@ export default function PreparationProgressChart({
                     >
                       {/* Hover Tooltip or Peak Banner */}
                       {(item.peak || isHovered) && (
-                        <div className="absolute -top-8 z-20 flex flex-col items-center pointer-events-none">
-                          <div className="bg-[#09253F] text-white text-[10px] font-bold px-2.5 py-1 rounded-lg shadow-md whitespace-nowrap">
+                        <div className={`absolute -top-8 z-20 flex flex-col pointer-events-none ${tooltipAlign}`}>
+                          <div className="bg-[#09253F] dark:bg-slate-900 border border-[#1E5685]/50 text-white text-[10px] font-bold px-2.5 py-1 rounded-lg shadow-md whitespace-nowrap">
                             {isHovered
                               ? `${item.label}: Coding ${item.codingPct}% (${item.codingCount}) · Mock ${item.interviewPct}% (${item.interviewCount})`
                               : item.peakValue}
                           </div>
-                          <div className="w-0 h-0 border-x-4 border-x-transparent border-t-4 border-t-[#09253F]" />
+                          <div className="w-0 h-0 mx-auto border-x-4 border-x-transparent border-t-4 border-t-[#09253F] dark:border-t-slate-900" />
                         </div>
                       )}
 
@@ -201,7 +207,7 @@ export default function PreparationProgressChart({
               </div>
             </div>
 
-            {/* Legend */}
+            {/* Desktop Legend */}
             <div className="hidden sm:flex flex-col gap-2.5 pl-4 justify-center text-[11px] text-[#8993A0] dark:text-slate-400 shrink-0 border-l border-[#E5E9EF] dark:border-[#1E324B] my-auto">
               <div className="flex items-center gap-2">
                 <span className="w-3 h-3 rounded-sm bg-[#123E63] dark:bg-sky-400 shadow-sm" />
@@ -211,6 +217,20 @@ export default function PreparationProgressChart({
                 <span className="w-3 h-3 rounded-sm bg-[#F5A623] shadow-sm" />
                 <span className="font-semibold text-[#202B38] dark:text-slate-200">Mock Interview</span>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Legend */}
+        {!isLoading && (
+          <div className="flex sm:hidden items-center justify-center gap-5 pt-3 text-[11px]">
+            <div className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#123E63] dark:bg-sky-400" />
+              <span className="font-semibold text-[#202B38] dark:text-slate-200">Coding</span>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <span className="w-2.5 h-2.5 rounded-sm bg-[#F5A623]" />
+              <span className="font-semibold text-[#202B38] dark:text-slate-200">Mock Interview</span>
             </div>
           </div>
         )}

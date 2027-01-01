@@ -254,14 +254,29 @@ export default function SkillDevelopmentChart({
                     </linearGradient>
                   </defs>
 
-                  <line x1="0" y1="25" x2="400" y2="25" stroke="#E5E9EF" strokeOpacity="0.4" strokeDasharray="3 3" />
-                  <line x1="0" y1="77.5" x2="400" y2="77.5" stroke="#E5E9EF" strokeOpacity="0.4" strokeDasharray="3 3" />
-                  <line x1="0" y1="130" x2="400" y2="130" stroke="#CBD5E1" strokeOpacity="0.6" />
+                  <line x1="0" y1="25" x2="400" y2="25" stroke="currentColor" className="text-[#E5E9EF] dark:text-[#1E324B]" strokeDasharray="3 3" />
+                  <line x1="0" y1="77.5" x2="400" y2="77.5" stroke="currentColor" className="text-[#E5E9EF] dark:text-[#1E324B]" strokeDasharray="3 3" />
+                  <line x1="0" y1="130" x2="400" y2="130" stroke="currentColor" className="text-[#CBD5E1] dark:text-slate-600" />
 
                   <path d={navyAreaPath} fill="url(#navyWaveGrad)" className="transition-all duration-700" />
-                  <path d={navyLinePath} fill="none" stroke="#123E63" strokeWidth="2.5" className="transition-all duration-700" />
+                  <path d={navyLinePath} fill="none" stroke="currentColor" strokeWidth="2.5" className="text-[#123E63] dark:text-sky-400 transition-all duration-700" />
                   <path d={orangeAreaPath} fill="url(#orangeWaveGrad)" className="transition-all duration-700" />
                   <path d={orangeLinePath} fill="none" stroke="#F5A623" strokeWidth="2.5" className="transition-all duration-700" />
+
+                  {hasActivity &&
+                    [0, 1, 2, 3].map((idx) => {
+                      const x = idx === 0 ? 0 : idx === 1 ? 133 : idx === 2 ? 266 : 400;
+                      const toY = (val: number) => 130 - (Math.max(0, Math.min(100, val)) / 100) * 105;
+                      const cVal = codingScores[idx] ?? 0;
+                      const iVal = interviewScores[idx] ?? 0;
+                      const r = hoveredWeek === idx ? 5.5 : 3.5;
+                      return (
+                        <g key={idx}>
+                          <circle cx={x} cy={toY(iVal)} r={r} fill="currentColor" className="text-[#123E63] dark:text-sky-400" />
+                          <circle cx={x} cy={toY(cVal)} r={r} fill="#F5A623" />
+                        </g>
+                      );
+                    })}
                 </svg>
               )}
             </div>

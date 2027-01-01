@@ -24,6 +24,12 @@ function CodingPageContent() {
     }
   }, [topicParam, difficultyParam, searchParam, statusParam]);
 
+  useEffect(() => {
+    if (!isLoading && !user) {
+      router.push("/login");
+    }
+  }, [user, isLoading, router]);
+
   if (isLoading) {
     return (
       <div className="py-20 text-center text-[#8993A0]">
@@ -34,7 +40,6 @@ function CodingPageContent() {
   }
 
   if (!user) {
-    router.push("/login");
     return null;
   }
 

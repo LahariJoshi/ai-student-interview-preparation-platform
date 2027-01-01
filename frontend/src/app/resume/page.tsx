@@ -33,16 +33,16 @@ export default function ResumePage() {
   return (
     <div className="space-y-6 max-w-4xl">
       {/* Top Header Card */}
-      <div className="bg-white rounded-2xl p-6 sm:p-7 shadow-card border border-[#E5E9EF] flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="bg-white dark:bg-[#111F31] rounded-2xl p-6 sm:p-7 shadow-card border border-[#E5E9EF] dark:border-[#1E324B] flex flex-col sm:flex-row sm:items-center justify-between gap-4 transition-colors">
         <div>
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#123E63]/10 border border-[#123E63]/20 text-[#123E63] text-xs font-semibold mb-2">
+          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-[#123E63]/10 dark:bg-[#1E324B] border border-[#123E63]/20 dark:border-[#2C4768] text-[#123E63] dark:text-[#BCD3E6] text-xs font-semibold mb-2">
             <FileText className="w-3.5 h-3.5 text-[#F5A623]" />
             Resume Optimization Engine
           </div>
-          <h2 className="text-2xl sm:text-3xl font-extrabold text-[#202B38] tracking-tight">
+          <h2 className="text-2xl sm:text-3xl font-extrabold text-[#202B38] dark:text-slate-100 tracking-tight">
             Student Resume Analysis
           </h2>
-          <p className="text-xs sm:text-sm text-[#8993A0] mt-1">
+          <p className="text-xs sm:text-sm text-[#8993A0] dark:text-slate-400 mt-1">
             Upload your resume in PDF or DOCX format to analyze structure, action verbs, impact metrics, and ATS compatibility.
           </p>
         </div>

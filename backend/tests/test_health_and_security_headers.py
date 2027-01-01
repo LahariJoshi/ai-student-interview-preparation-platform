@@ -1,13 +1,15 @@
 import asyncio
 import pytest
-from httpx import AsyncClient
+from httpx import AsyncClient, ASGITransport
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import create_async_engine, async_sessionmaker
 
+from app.core.database import get_db
 from app.core.security import hash_password
 from app.db.base import Base
 from app.db.models.recommendation import UserLearningMilestone
 from app.db.models.user import User
+from app.main import app
 from app.modules.recommendations.services.recommendation_engine import _sync_learning_milestones
 
 
@@ -25,6 +27,28 @@ async def test_health_endpoint_and_security_headers(async_client: AsyncClient):
     assert res.headers.get("x-frame-options") == "DENY"
     assert res.headers.get("referrer-policy") == "strict-origin-when-cross-origin"
     assert res.headers.get("access-control-allow-origin") == "http://localhost:3000"
+
+
+@pytest.mark.asyncio
+async def test_health_endpoint_returns_503_when_db_unavailable():
+    class _BrokenSession:
+        async def execute(self, *_args, **_kwargs):
+            raise ConnectionRefusedError("PostgreSQL unavailable")
+
+    async def _broken_get_db():
+        yield _BrokenSession()
+
+    app.dependency_overrides[get_db] = _broken_get_db
+    try:
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as client:
+            res = await client.get("/health")
+        assert res.status_code == 503
+        body = res.json()
+        assert body["status"] == "unhealthy"
+        assert body["database"] == "unavailable"
+    finally:
+        app.dependency_overrides.clear()
 
 
 @pytest.mark.asyncio

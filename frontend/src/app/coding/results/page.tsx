@@ -95,12 +95,19 @@ function ResultsContent() {
   }, [page, limit, search, verdictFilter, difficultyFilter, languageFilter]);
 
   useEffect(() => {
+    if (!authLoading && !user) {
+      router.push("/login");
+    }
+  }, [user, authLoading, router]);
+
+  useEffect(() => {
+    if (!user) return;
     if (submissionId) {
       fetchSingleSubmission(submissionId);
     } else {
       fetchAllSubmissions();
     }
-  }, [submissionId, fetchSingleSubmission, fetchAllSubmissions]);
+  }, [user, submissionId, fetchSingleSubmission, fetchAllSubmissions]);
 
   const filteredSubmissions = submissionsList;
 
@@ -114,7 +121,6 @@ function ResultsContent() {
   }
 
   if (!user) {
-    router.push("/login");
     return null;
   }
 

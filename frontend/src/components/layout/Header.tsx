@@ -4,15 +4,21 @@ import React, { useState, useEffect } from "react";
 import Link from "next/link";
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
-import { Menu, Sun, Moon, BarChart2 } from "lucide-react";
+import { Menu, Sun, Moon, BarChart2, Home } from "lucide-react";
 
 interface HeaderProps {
   onMenuToggle: () => void;
+  isMobileMenuOpen?: boolean;
   title?: string;
   subtitle?: string;
 }
 
-export default function Header({ onMenuToggle, title, subtitle }: HeaderProps) {
+export default function Header({
+  onMenuToggle,
+  isMobileMenuOpen = false,
+  title,
+  subtitle,
+}: HeaderProps) {
   const { user, avatarUrl } = useAuth();
   const { theme, toggleTheme } = useTheme();
   const [greeting, setGreeting] = useState("Welcome");
@@ -33,9 +39,11 @@ export default function Header({ onMenuToggle, title, subtitle }: HeaderProps) {
       {/* Title & Greeting */}
       <div className="flex items-center gap-3 min-w-0">
         <button
+          type="button"
           onClick={onMenuToggle}
-          className="lg:hidden p-2 rounded-xl text-[#123E63] dark:text-slate-200 hover:bg-white dark:hover:bg-[#111F31] border border-[#E5E9EF] dark:border-[#1E324B] shadow-sm transition shrink-0"
+          className="lg:hidden p-2 rounded-xl text-[#123E63] dark:text-slate-200 hover:bg-white dark:hover:bg-[#111F31] border border-[#E5E9EF] dark:border-[#1E324B] shadow-sm transition shrink-0 focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]"
           aria-label="Open Sidebar"
+          aria-expanded={isMobileMenuOpen}
         >
           <Menu className="w-5 h-5" />
         </button>
@@ -61,6 +69,16 @@ export default function Header({ onMenuToggle, title, subtitle }: HeaderProps) {
         >
           {theme === "dark" ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
         </button>
+
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-2 rounded-full bg-white dark:bg-[#111F31] text-[#123E63] dark:text-slate-200 hover:text-[#F5A623] border border-[#E5E9EF] dark:border-[#1E324B] text-xs font-semibold shadow-sm transition focus:outline-none focus-visible:ring-2 focus-visible:ring-[#F5A623]"
+          title="Go to Home Page"
+          aria-label="Home"
+        >
+          <Home className="w-3.5 h-3.5 text-[#F5A623]" />
+          <span className="hidden sm:inline">Home</span>
+        </Link>
 
         <Link
           href="/dashboard"

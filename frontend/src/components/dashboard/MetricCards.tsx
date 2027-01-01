@@ -127,14 +127,23 @@ export default function MetricCards({ data, isLoading }: MetricCardsProps) {
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-[11px] text-[#8993A0] dark:text-slate-400">
-          <span>
-            Solve Rate:{" "}
+        <div
+          className="flex items-center justify-between gap-2 text-[11px] text-[#8993A0] dark:text-slate-400"
+          title={
+            data.codingTotal > 0
+              ? `${data.codingSolved}/${data.codingTotal} bank solved (${(
+                  data.codingSolveRate ?? (data.codingSolved / data.codingTotal) * 100
+                ).toFixed(1)}%)`
+              : undefined
+          }
+        >
+          <span className="truncate">
+            Attempt Accuracy:{" "}
             {data.codingAccuracy !== null && data.codingAccuracy !== undefined
               ? `${Math.round(data.codingAccuracy)}%`
               : "N/A"}
           </span>
-          <span className="text-[#123E63] dark:text-sky-300 font-semibold">
+          <span className="text-[#123E63] dark:text-sky-300 font-semibold shrink-0">
             {data.codingAttempted ?? data.codingSolved} attempted
           </span>
         </div>

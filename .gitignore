@@ -59,3 +59,8 @@ uploads/
 
 # TypeScript build cache
 frontend/tsconfig.tsbuildinfo
+
+# Local phase execution and audit reports
+PHASE_*_REPORT.md
+*_AUDIT_REPORT.md
+*_SYNCHRONIZATION_REPORT.md

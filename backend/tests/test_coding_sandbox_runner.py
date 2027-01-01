@@ -165,7 +165,7 @@ def test_image_manifest_matching_and_mismatch(tmp_path: Path):
     cfg = make_settings(ENVIRONMENT="production")
 
     def fake_run_matching(cmd, **kwargs):
-        if cmd[:2] == ["docker", "info"]:
+        if cmd[:2] in (["docker", "info"], ["docker", "version"]):
             return subprocess.CompletedProcess(cmd, 0, stdout=b"29.8.0\n", stderr=b"")
         if cmd[:3] == ["docker", "image", "inspect"]:
             payload = f"{py_entry['image_id']}|{json.dumps(py_entry['repo_digests'])}|{py_entry['default_user']}"
@@ -178,7 +178,7 @@ def test_image_manifest_matching_and_mismatch(tmp_path: Path):
 
     # Digest mismatch fails closed
     def fake_run_mismatch(cmd, **kwargs):
-        if cmd[:2] == ["docker", "info"]:
+        if cmd[:2] in (["docker", "info"], ["docker", "version"]):
             return subprocess.CompletedProcess(cmd, 0, stdout=b"29.8.0\n", stderr=b"")
         if cmd[:3] == ["docker", "image", "inspect"]:
             payload = f"sha256:{'0' * 64}|[]|10001:10001"
@@ -193,7 +193,7 @@ def test_image_manifest_matching_and_mismatch(tmp_path: Path):
     # Missing local image fails without pulling
     def fake_run_missing_image(cmd, **kwargs):
         assert "pull" not in cmd
-        if cmd[:2] == ["docker", "info"]:
+        if cmd[:2] in (["docker", "info"], ["docker", "version"]):
             return subprocess.CompletedProcess(cmd, 0, stdout=b"29.8.0\n", stderr=b"")
         return subprocess.CompletedProcess(cmd, 1, stdout=b"", stderr=b"Error: No such image")
 
@@ -664,7 +664,7 @@ def test_m2_strict_manifest_enforcement_and_validation(tmp_path: Path):
 
     def fake_inspect(digest_val: str = "", user_val: str = "10001:10001", image_id: str = py_entry["image_id"]):
         def _side_effect(cmd, **kwargs):
-            if cmd[:2] == ["docker", "info"]:
+            if cmd[:2] in (["docker", "info"], ["docker", "version"]):
                 return subprocess.CompletedProcess(cmd, 0, stdout=b"29.8.0\n", stderr=b"")
             if cmd[:3] == ["docker", "image", "inspect"]:
                 payload = f"{image_id}|{digest_val}|{user_val}"

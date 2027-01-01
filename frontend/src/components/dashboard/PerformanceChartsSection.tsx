@@ -476,8 +476,8 @@ export default function PerformanceChartsSection({
                           y1={y}
                           x2={svgW - padR}
                           y2={y}
-                          stroke={tick === 0 ? "#94A3B8" : "#E5E9EF"}
-                          strokeOpacity={tick === 0 ? 0.6 : 0.45}
+                          stroke="currentColor"
+                          className={tick === 0 ? "text-slate-400 dark:text-slate-600" : "text-[#E5E9EF] dark:text-[#1E324B]"}
                           strokeDasharray={tick === 0 ? undefined : "3 3"}
                         />
                         <text
@@ -497,7 +497,8 @@ export default function PerformanceChartsSection({
                     <path
                       d={cumLinePath}
                       fill="none"
-                      stroke="#123E63"
+                      stroke="currentColor"
+                      className="text-[#123E63] dark:text-sky-400"
                       strokeWidth="2.5"
                       strokeLinecap="round"
                       strokeLinejoin="round"
@@ -575,7 +576,7 @@ export default function PerformanceChartsSection({
               )}
             </div>
 
-            <div className="flex items-start pt-2">
+            <div className="flex items-start pt-6">
               <div className="flex flex-col justify-between h-52 pb-6 pr-2.5 text-[10px] text-[#8993A0] dark:text-slate-400 text-right min-w-[28px]">
                 {[weeklyScaleMax, (weeklyScaleMax * 3) / 4, weeklyScaleMax / 2, weeklyScaleMax / 4, 0].map(
                   (t, i) => (
@@ -610,7 +611,7 @@ export default function PerformanceChartsSection({
                         className="relative flex-1 h-full flex flex-col items-center justify-end cursor-pointer group"
                       >
                         {w.accuracy !== null && (
-                          <span className="mb-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#FFF6E8] dark:bg-amber-500/15 text-[#D97706] dark:text-amber-300">
+                          <span className="absolute -top-5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#FFF6E8] dark:bg-amber-500/15 text-[#D97706] dark:text-amber-300 whitespace-nowrap">
                             {w.accuracy}%
                           </span>
                         )}
@@ -660,7 +661,7 @@ export default function PerformanceChartsSection({
               )}
             </div>
 
-            <div className="flex items-start pt-2">
+            <div className="flex items-start pt-6">
               <div className="flex flex-col justify-between h-52 pb-6 pr-2.5 text-[10px] text-[#8993A0] dark:text-slate-400 text-right min-w-[28px]">
                 {[monthlyScaleMax, (monthlyScaleMax * 3) / 4, monthlyScaleMax / 2, monthlyScaleMax / 4, 0].map(
                   (t, i) => (
@@ -696,7 +697,7 @@ export default function PerformanceChartsSection({
                         className="relative flex-1 max-w-[90px] h-full flex flex-col items-center justify-end cursor-pointer"
                       >
                         {m.accuracy !== null && (
-                          <span className="mb-1 text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#F0F5FA] dark:bg-sky-500/15 text-[#123E63] dark:text-sky-300">
+                          <span className="absolute -top-5 text-[9px] font-bold px-1.5 py-0.5 rounded bg-[#F0F5FA] dark:bg-sky-500/15 text-[#123E63] dark:text-sky-300 whitespace-nowrap">
                             {m.accuracy}%
                           </span>
                         )}

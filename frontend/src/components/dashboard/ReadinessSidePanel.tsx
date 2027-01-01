@@ -86,7 +86,7 @@ export default function ReadinessSidePanel({
       status: atsScore !== null && atsScore !== undefined ? (atsScore >= 70 ? "good" : "warning") : "pending",
     },
     {
-      label: "Coding Solve Rate",
+      label: "Coding Bank Solve Rate",
       sub:
         codingAccuracy !== null && codingAccuracy !== undefined
           ? `35% weight · ${Math.round(codingAccuracy)}% attempted solved`
@@ -191,12 +191,12 @@ export default function ReadinessSidePanel({
                       cy={center}
                       r={radius}
                       fill="transparent"
-                      stroke="#123E63"
+                      stroke="currentColor"
                       strokeWidth={strokeWidth}
                       strokeDasharray={`${atsArcLen} ${circumference}`}
                       strokeDashoffset={0}
                       strokeLinecap="butt"
-                      className="transition-all duration-700 ease-out"
+                      className="text-[#123E63] dark:text-sky-400 transition-all duration-700 ease-out"
                     />
                   )}
                   {codingArcLen > 0 && (
@@ -234,12 +234,12 @@ export default function ReadinessSidePanel({
                   cy={center}
                   r={radius}
                   fill="transparent"
-                  stroke="#123E63"
+                  stroke="currentColor"
                   strokeWidth={strokeWidth}
                   strokeDasharray={circumference}
                   strokeDashoffset={circumference * (1 - percentage / 100)}
                   strokeLinecap="round"
-                  className="transition-all duration-700 ease-out"
+                  className="text-[#123E63] dark:text-sky-400 transition-all duration-700 ease-out"
                 />
               )}
             </svg>
@@ -256,7 +256,7 @@ export default function ReadinessSidePanel({
 
           <div className="flex items-center justify-center gap-3 text-[10px] text-[#8993A0] dark:text-slate-400 mt-1">
             <span className="inline-flex items-center gap-1">
-              <span className="w-2 h-2 rounded-full bg-[#123E63]" /> ATS
+              <span className="w-2 h-2 rounded-full bg-[#123E63] dark:bg-sky-400" /> ATS
             </span>
             <span className="inline-flex items-center gap-1">
               <span className="w-2 h-2 rounded-full bg-emerald-500" /> Coding

@@ -1784,7 +1784,6 @@ async def get_dashboard_overview(
     # =========================================================================
     # 12. PERFORMANCE INSIGHTS & RECOMMENDATIONS (Data-Backed Only)
     # =========================================================================
-    combined_topics_for_insights = topic_performance + int_topic_breakdown
     strongest_topics: List[InsightTopicOut] = []
     weakest_topics: List[InsightTopicOut] = []
 

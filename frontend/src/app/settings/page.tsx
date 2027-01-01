@@ -45,8 +45,10 @@ export default function SettingsPage() {
     }
   }, []);
 
-  const loadSettings = useCallback(async () => {
-    setLoading(true);
+  const loadSettings = useCallback(async (silent = false) => {
+    if (!silent) {
+      setLoading(true);
+    }
     setErrorMsg(null);
     try {
       const data = await apiFetch<SettingsOverviewResponse>("/settings");
@@ -54,9 +56,13 @@ export default function SettingsPage() {
     } catch (err) {
       setErrorMsg(err instanceof ApiError ? err.message : "Failed to load account settings.");
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, []);
+
+  const refreshSettings = useCallback(() => loadSettings(true), [loadSettings]);
 
   useEffect(() => {
     if (!authLoading && user) {
@@ -66,7 +72,7 @@ export default function SettingsPage() {
     }
   }, [authLoading, user, loadSettings]);
 
-  if (authLoading || loading) {
+  if (authLoading || (loading && !overview)) {
     return (
       <div className="flex flex-col items-center justify-center min-h-[420px] gap-3 text-[#64748B] dark:text-slate-400">
         <Loader2 className="w-8 h-8 animate-spin text-[#123E63] dark:text-amber-300" />
@@ -102,7 +108,7 @@ export default function SettingsPage() {
         </p>
         <button
           type="button"
-          onClick={loadSettings}
+          onClick={() => loadSettings(false)}
           className="px-4 py-2 rounded-xl bg-[#123E63] text-white text-xs font-semibold"
         >
           Retry
@@ -177,28 +183,28 @@ export default function SettingsPage() {
           smtpConfigured={overview.smtp_configured}
           devRecoveryAvailable={overview.dev_recovery_available}
           initialVerifyToken={verifyEmailToken}
-          onRefresh={loadSettings}
+          onRefresh={refreshSettings}
         />
       )}
 
       {activeTab === "security" && (
-        <SecuritySessionsTab sessions={overview.sessions} onRefresh={loadSettings} />
+        <SecuritySessionsTab sessions={overview.sessions} onRefresh={refreshSettings} />
       )}
 
       {activeTab === "notifications" && (
         <NotificationsTab
           notifications={overview.notifications}
           deliveryStatus={overview.notification_delivery}
-          onRefresh={loadSettings}
+          onRefresh={refreshSettings}
         />
       )}
 
       {activeTab === "appearance" && (
-        <AppearanceAccessibilityTab appearance={overview.appearance} onRefresh={loadSettings} />
+        <AppearanceAccessibilityTab appearance={overview.appearance} onRefresh={refreshSettings} />
       )}
 
       {activeTab === "privacy" && (
-        <PrivacyAccountDataTab privacy={overview.privacy} onRefresh={loadSettings} />
+        <PrivacyAccountDataTab privacy={overview.privacy} onRefresh={refreshSettings} />
       )}
     </div>
   );

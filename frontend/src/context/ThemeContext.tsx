@@ -19,7 +19,7 @@ interface ThemeContextValue {
 }
 
 const DEFAULT_APPEARANCE: AppearancePreferences = {
-  theme_preference: "system",
+  theme_preference: "light",
   reduced_motion: false,
   high_contrast: false,
   compact_mode: false,
@@ -27,7 +27,7 @@ const DEFAULT_APPEARANCE: AppearancePreferences = {
 
 const ThemeContext = createContext<ThemeContextValue>({
   theme: "light",
-  themePreference: "system",
+  themePreference: "light",
   reducedMotion: false,
   highContrast: false,
   compactMode: false,
@@ -86,7 +86,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
               parsed.theme_preference === "dark" ||
               parsed.theme_preference === "system"
                 ? parsed.theme_preference
-                : "system",
+                : "light",
             reduced_motion: Boolean(parsed.reduced_motion),
             high_contrast: Boolean(parsed.high_contrast),
             compact_mode: Boolean(parsed.compact_mode),

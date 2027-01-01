@@ -73,14 +73,22 @@ export default function CodingWorkspacePage() {
   }, []);
 
   useEffect(() => {
-    fetchQuestion();
-  }, [fetchQuestion]);
+    if (!authLoading && !user) {
+      router.push("/login");
+    }
+  }, [user, authLoading, router]);
 
   useEffect(() => {
-    if (question?.id) {
+    if (user) {
+      fetchQuestion();
+    }
+  }, [user, fetchQuestion]);
+
+  useEffect(() => {
+    if (user && question?.id) {
       fetchPastSubmissions(question.id);
     }
-  }, [question?.id, fetchPastSubmissions]);
+  }, [user, question?.id, fetchPastSubmissions]);
 
   if (authLoading) {
     return (
@@ -92,7 +100,6 @@ export default function CodingWorkspacePage() {
   }
 
   if (!user) {
-    router.push("/login");
     return null;
   }
 

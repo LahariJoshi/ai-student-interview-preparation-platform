@@ -695,10 +695,10 @@ def verify_docker_daemon_and_image(
     for attempt in range(3):
         try:
             daemon_res = subprocess.run(
-                ["docker", "info", "--format", "{{.ServerVersion}}"],
+                ["docker", "version", "--format", "{{.Server.Version}}"],
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
-                timeout=12.0,
+                timeout=15.0,
                 check=False,
                 env=cli_env,
                 creationflags=creationflags,

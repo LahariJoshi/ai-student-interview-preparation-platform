@@ -9,6 +9,7 @@ import MetricCards, { MetricData } from "@/components/dashboard/MetricCards";
 import PerformanceFilterBar from "@/components/dashboard/PerformanceFilterBar";
 import PerformanceOverviewStats from "@/components/dashboard/PerformanceOverviewStats";
 import PreparationProgressChart from "@/components/dashboard/PreparationProgressChart";
+import PerformanceDimensionsChart from "@/components/dashboard/PerformanceDimensionsChart";
 import SkillDevelopmentChart from "@/components/dashboard/SkillDevelopmentChart";
 import ReadinessSidePanel from "@/components/dashboard/ReadinessSidePanel";
 import PerformanceChartsSection from "@/components/dashboard/PerformanceChartsSection";
@@ -273,18 +274,22 @@ export default function PerformanceDashboardPage() {
         isLoading={isBusy}
       />
 
-      {/* 3. Preparation Progress + Readiness Side Panel */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        <div className="lg:col-span-8">
+      {/* 3. Preparation Progress + Performance Dimensions + Readiness Side Panel */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
+        <div className="lg:col-span-8 flex flex-col gap-6 min-w-0">
           <PreparationProgressChart
             data={overview?.progress_chart}
             isLoading={isBusy}
             activeRange={progressRange}
             onRangeChange={setProgressRange}
           />
+          <PerformanceDimensionsChart
+            metrics={overview?.metrics ?? null}
+            isLoading={isBusy}
+          />
         </div>
 
-        <div className="lg:col-span-4">
+        <div className="lg:col-span-4 min-w-0">
           <ReadinessSidePanel
             score={metrics.readinessScore}
             atsScore={metrics.atsScore}
